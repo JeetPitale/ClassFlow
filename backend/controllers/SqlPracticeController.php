@@ -1370,9 +1370,14 @@ class SqlPracticeController
                 'visible_expected_outputs' => $visibleExpectedOutputs,
             ];
 
-            // Only teachers/admins see private reference solutions & hidden test details
-            if ($isTeacherViewer) {
+            // Reference SQL is released ONLY after an attempt is finalized (getAttemptResults blocks in_progress).
+            // Drafts, source PDFs, and hidden test fixtures/expected outputs remain private to teachers/admins.
+            if (in_array($q['question_type'] ?? 'query', ['query', 'dml', 'ddl'], true)) {
                 $item['reference_sql'] = $q['reference_sql'];
+            }
+
+            // Only teachers/admins see hidden test details and private MCQ correct option metadata
+            if ($isTeacherViewer) {
                 $item['correct_option'] = $q['correct_option'] !== null ? (int) $q['correct_option'] : null;
             }
 

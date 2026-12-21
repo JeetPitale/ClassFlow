@@ -681,6 +681,15 @@ export default function TakeSqlPractice() {
                   </div>
                 )}
 
+                {q.reference_sql && (
+                  <div className="space-y-1 pl-8 pt-1">
+                    <span className="text-xs font-semibold text-success block">Correct SQL Query</span>
+                    <pre className="bg-success/5 border border-success/20 p-2.5 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                      {q.reference_sql}
+                    </pre>
+                  </div>
+                )}
+
                 {q.visible_expected_outputs?.length > 0 && (
                   <div className="space-y-3 pl-8 pt-1">
                     {q.visible_expected_outputs.map((exp, eIdx) => {
@@ -709,7 +718,7 @@ export default function TakeSqlPractice() {
                       );
                     })}
                     <p className="text-[11px] text-muted-foreground">
-                      Hidden grading test cases and reference SQL solutions remain private.
+                      Hidden grading test cases and source PDFs remain private. Any equivalent valid SQL query earns credit during grading.
                     </p>
                   </div>
                 )}

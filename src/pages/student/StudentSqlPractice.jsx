@@ -338,7 +338,7 @@ export default function StudentSqlPractice() {
           <DialogHeader>
             <DialogTitle>SQL Practice Review: {reviewData?.set?.title}</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">
-              Per-question marks and grading feedback. Hidden test fixtures and reference answers remain private.
+              Per-question marks, correct SQL query, sample output, and feedback. Hidden test cases and source PDFs remain private.
             </DialogDescription>
           </DialogHeader>
           {loadingReview || !reviewData ? (
@@ -402,6 +402,16 @@ export default function StudentSqlPractice() {
                                     {tr.name}: {tr.passed ? 'Passed' : tr.reason?.replace(/_/g, ' ') || 'Failed'}
                                   </Badge>
                                 ))}
+                              </div>
+                            )}
+                            {q.reference_sql && (
+                              <div className="space-y-1 pt-2">
+                                <span className="text-[11px] font-semibold text-success block">
+                                  Correct SQL Query
+                                </span>
+                                <pre className="bg-success/5 border border-success/20 p-2 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                                  {q.reference_sql}
+                                </pre>
                               </div>
                             )}
                             {q.visible_expected_outputs?.length > 0 && (
