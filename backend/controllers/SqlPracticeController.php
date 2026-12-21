@@ -267,6 +267,70 @@ class SqlPracticeController
         Response::success($savedSet, 'Draft SQL questions generated for review. Review carefully before publishing.', 201);
     }
 
+    public static function generateFromTopic(): void
+    {
+        $decoded = self::requireTeacherOrAdmin();
+        $data = json_decode(file_get_contents('php://input'), true) ?: [];
+
+        $semester = self::validateSemester($data['semester'] ?? null);
+        $topic = trim((string) ($data['topic'] ?? ''));
+        $title = trim((string) ($data['title'] ?? ''));
+        $description = trim((string) ($data['description'] ?? ''));
+        $difficulty = in_array($data['difficulty'] ?? 'Mixed', ['Mixed', 'Easy', 'Medium', 'Hard'], true)
+            ? $data['difficulty']
+            : 'Mixed';
+        $questionCount = max(1, min(12, (int) ($data['question_count'] ?? 5)));
+
+        if (strlen($topic) < 2 || strlen($topic) > 160) {
+            Response::validationError(['topic' => 'Please enter a SQL topic between 2 and 160 characters.']);
+        }
+
+        if ($title === '') {
+            $title = $topic . ' - SQL Practice';
+        }
+        if ($description === '') {
+            $description = "AI-generated SQL practice on {$topic}.";
+        }
+
+        $generation = SqlQuestionGenerator::generateFromTopic(
+            $topic,
+            $questionCount,
+            $semester,
+            $difficulty,
+            $title
+        );
+        if (!$generation['ok']) {
+            Response::error($generation['error'], 422, [
+                'stage' => 'topic_generation',
+                'mode' => $generation['mode'] ?? 'none',
+            ]);
+        }
+
+        $model = new SqlPractice();
+        $setId = $model->createSetWithDrafts(
+            [
+                'title' => $title,
+                'description' => $description,
+                'semester' => $semester,
+                'created_by_teacher_id' => (int) $decoded['user_id'],
+                'extracted_text' => 'TOPIC: ' . $topic,
+                'generation_mode' => $generation['mode'],
+            ],
+            null,
+            $generation['questions']
+        );
+
+        if (!$setId) {
+            Response::serverError('Failed to save generated SQL Practice drafts. Nothing was published.');
+        }
+
+        $savedSet = $model->findSetById($setId);
+        $savedSet['questions'] = $model->getQuestionsBySet($setId, true);
+        unset($savedSet['extracted_text']);
+
+        Response::success($savedSet, 'Draft SQL questions generated from topic. Review carefully before publishing.', 201);
+    }
+
     public static function updateSet($id): void
     {
         $decoded = self::requireTeacherOrAdmin();

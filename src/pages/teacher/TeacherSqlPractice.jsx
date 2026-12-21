@@ -93,6 +93,7 @@ const EMPTY_QUESTION_FORM = () => ({
 function formatGenerationMode(mode) {
   if (mode === 'gemini') return 'AI Generated (Gemini)';
   if (mode === 'openai') return 'AI Generated (OpenAI)';
+  if (mode === 'topic_heuristic') return 'Topic Draft Generator';
   if (mode === 'grounded_heuristic') return 'PDF-Grounded Draft Generator';
   return 'Manual';
 }
@@ -131,6 +132,19 @@ export default function TeacherSqlPractice() {
   });
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState('');
+
+  // Generate with AI (Topic-only) dialog
+  const [topicOpen, setTopicOpen] = useState(false);
+  const [topicForm, setTopicForm] = useState({
+    semester: '1',
+    topic: '',
+    difficulty: 'Mixed',
+    question_count: '5',
+    title: '',
+    description: '',
+  });
+  const [generatingTopic, setGeneratingTopic] = useState(false);
+  const [topicError, setTopicError] = useState('');
 
   // Draft Review / Manage dialog
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -285,6 +299,52 @@ export default function TeacherSqlPractice() {
       setGenerationError(msg);
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleGenerateFromTopic = async () => {
+    setTopicError('');
+    if (topicForm.topic.trim().length < 2) {
+      setTopicError('Please enter a SQL topic (for example: Joins, GROUP BY, CRUD, or Subqueries).');
+      return;
+    }
+
+    setGeneratingTopic(true);
+    try {
+      const res = await sqlPracticeAPI.generateFromTopic({
+        semester: topicForm.semester,
+        topic: topicForm.topic.trim(),
+        difficulty: topicForm.difficulty,
+        question_count: Number(topicForm.question_count),
+        title: topicForm.title.trim(),
+        description: topicForm.description.trim(),
+      });
+      if (res.data.success) {
+        const created = res.data.data;
+        toast({
+          title: 'Drafts Generated',
+          description: `Generated ${created.questions?.length || 0} draft question(s) for "${topicForm.topic.trim()}". Review before publishing to Semester ${created.semester}.`,
+        });
+        setTopicOpen(false);
+        setTopicForm({
+          semester: topicForm.semester,
+          topic: '',
+          difficulty: 'Mixed',
+          question_count: '5',
+          title: '',
+          description: '',
+        });
+        fetchSets();
+        setActiveSet(created);
+        setReviewOpen(true);
+      } else {
+        setTopicError(res.data.message || 'Generation failed. Nothing was published.');
+      }
+    } catch (error) {
+      const msg = error.response?.data?.message || error.message || 'Failed to generate questions from topic.';
+      setTopicError(msg);
+    } finally {
+      setGeneratingTopic(false);
     }
   };
 
@@ -598,15 +658,27 @@ export default function TeacherSqlPractice() {
         title="SQL Practice"
         description="Upload a course PDF to generate grounded SQL drafts, review and verify them, then publish to one semester."
         action={
-          <Button
-            onClick={() => {
-              setGenerationError('');
-              setUploadOpen(true);
-            }}
-          >
-            <Upload className="w-4 h-4 mr-2" />
-            New Set from PDF
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              onClick={() => {
+                setTopicError('');
+                setTopicOpen(true);
+              }}
+            >
+              <Sparkles className="w-4 h-4 mr-2" />
+              Generate with AI
+            </Button>
+            <Button
+              onClick={() => {
+                setGenerationError('');
+                setUploadOpen(true);
+              }}
+            >
+              <Upload className="w-4 h-4 mr-2" />
+              New Set from PDF
+            </Button>
+          </div>
         }
       />
 
@@ -782,6 +854,134 @@ export default function TeacherSqlPractice() {
           )}
         </TabsContent>
       </Tabs>
+
+      {/* Generate with AI (Topic-only) Dialog */}
+      <Dialog open={topicOpen} onOpenChange={setTopicOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Sparkles className="w-5 h-5 text-primary" />
+              Generate SQL Practice with AI
+            </DialogTitle>
+            <DialogDescription>
+              Enter a SQL topic and questions will be generated automatically as private drafts for you to review, edit, and publish.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            {topicError && (
+              <Alert variant="destructive">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>Generation Error</AlertTitle>
+                <AlertDescription>{topicError}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="space-y-2">
+              <Label>SQL Topic *</Label>
+              <Input
+                value={topicForm.topic}
+                onChange={(e) => setTopicForm((prev) => ({ ...prev, topic: e.target.value }))}
+                placeholder="e.g. Joins, CRUD (INSERT/UPDATE/DELETE), GROUP BY, Subqueries"
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="space-y-2">
+                <Label>Semester *</Label>
+                <Select
+                  value={topicForm.semester}
+                  onValueChange={(val) => setTopicForm((prev) => ({ ...prev, semester: val }))}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Semester" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
+                      <SelectItem key={sem} value={String(sem)}>
+                        Sem {sem}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Difficulty</Label>
+                <Select
+                  value={topicForm.difficulty}
+                  onValueChange={(val) => setTopicForm((prev) => ({ ...prev, difficulty: val }))}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="Mixed">Mixed</SelectItem>
+                    <SelectItem value="Easy">Easy</SelectItem>
+                    <SelectItem value="Medium">Medium</SelectItem>
+                    <SelectItem value="Hard">Hard</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label>Questions</Label>
+                <Select
+                  value={topicForm.question_count}
+                  onValueChange={(val) => setTopicForm((prev) => ({ ...prev, question_count: val }))}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {[3, 4, 5, 6, 8, 10].map((n) => (
+                      <SelectItem key={n} value={String(n)}>
+                        {n}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label>Set Title (optional)</Label>
+              <Input
+                value={topicForm.title}
+                onChange={(e) => setTopicForm((prev) => ({ ...prev, title: e.target.value }))}
+                placeholder="Defaults to <Topic> - SQL Practice"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <Label>Description (optional)</Label>
+              <Textarea
+                rows={2}
+                value={topicForm.description}
+                onChange={(e) => setTopicForm((prev) => ({ ...prev, description: e.target.value }))}
+                placeholder="Short instructions for students..."
+              />
+            </div>
+          </div>
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setTopicOpen(false)} disabled={generatingTopic}>
+              Cancel
+            </Button>
+            <Button onClick={handleGenerateFromTopic} disabled={generatingTopic}>
+              {generatingTopic ? (
+                <>
+                  <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                  Generating...
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4 mr-2" />
+                  Generate Drafts
+                </>
+              )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Upload PDF & Generate Drafts Dialog */}
       <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
@@ -966,12 +1166,12 @@ export default function TeacherSqlPractice() {
           ) : (
             <ScrollArea className="flex-1 pr-4 mt-2">
               <div className="space-y-4 pb-4">
-                {activeSet.generation_mode === 'grounded_heuristic' && activeSet.status === 'draft' && (
+                {(activeSet.generation_mode === 'grounded_heuristic' || activeSet.generation_mode === 'topic_heuristic') && activeSet.status === 'draft' && (
                   <Alert>
                     <Lock className="h-4 w-4" />
                     <AlertTitle>Review Required Before Publishing</AlertTitle>
                     <AlertDescription>
-                      Drafts were generated using the built-in PDF-grounded extractor (no external LLM API key is configured on the server; set <code>GEMINI_API_KEY</code> or <code>OPENAI_API_KEY</code> to enable LLM generation). All reference solutions and hidden test cases remain private.
+                      Drafts were generated using the built-in template generator (no external LLM API key is configured on the server; set <code>GEMINI_API_KEY</code> or <code>OPENAI_API_KEY</code> to enable full AI generation). Hidden tests stay private.
                     </AlertDescription>
                   </Alert>
                 )}

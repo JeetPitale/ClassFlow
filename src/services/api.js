@@ -158,6 +158,7 @@ export const sqlPracticeAPI = {
     getSets: () => api.get('/sql-practice/sets'),
     getSet: (id) => api.get(`/sql-practice/sets/${id}`),
     generateFromPdf: (formData) => api.post('/sql-practice/sets/generate', formData),
+    generateFromTopic: (data) => api.post('/sql-practice/sets/generate-topic', data),
     updateSet: (id, data) => api.put(`/sql-practice/sets/${id}`, data),
     deleteSet: (id) => api.delete(`/sql-practice/sets/${id}`),
     downloadPdf: (id) => api.get(`/sql-practice/sets/${id}/pdf`, { responseType: 'blob' }),

@@ -56,6 +56,11 @@ class SqlQuestionGenerator
         $geminiKey = getenv('GEMINI_API_KEY') ?: '';
         $openaiKey = getenv('OPENAI_API_KEY') ?: '';
 
+        if (strpos($trimmed, 'TOPIC:') === 0) {
+            $topicText = trim(substr($trimmed, 6));
+            return self::generateFromTopic($topicText, $count, $semester, 'Mixed', $setTitle, $excludePrompts, $variationSeed);
+        }
+
         if ($geminiKey !== '') {
             return self::generateWithGemini($trimmed, $count, $semester, $setTitle, $geminiKey, $excludePrompts, $variationSeed);
         }
@@ -65,6 +70,256 @@ class SqlQuestionGenerator
         }
 
         return self::generateGroundedHeuristic($trimmed, $count, $excludePrompts, $variationSeed);
+    }
+
+    /**
+     * Generate draft SQL questions directly from a teacher-supplied topic.
+     * Uses Gemini/OpenAI when configured, or ranks verified SQL templates by topic.
+     *
+     * @return array{ok: bool, mode: string, questions: array, error: ?string}
+     */
+    public static function generateFromTopic(
+        string $topic,
+        int $count = 5,
+        int $semester = 1,
+        string $difficulty = 'Mixed',
+        string $setTitle = 'SQL Practice',
+        array $excludePrompts = [],
+        ?int $variationSeed = null
+    ): array {
+        $topic = trim(preg_replace('/\s+/', ' ', $topic));
+        $count = max(1, min(12, $count));
+        $difficulty = in_array($difficulty, ['Mixed', 'Easy', 'Medium', 'Hard'], true) ? $difficulty : 'Mixed';
+
+        if (strlen($topic) < 2) {
+            return [
+                'ok' => false,
+                'mode' => 'none',
+                'questions' => [],
+                'error' => 'Please enter a valid SQL topic (at least 2 characters).'
+            ];
+        }
+
+        if ($variationSeed === null) {
+            try {
+                $variationSeed = random_int(1, 1000000);
+            } catch (Throwable $e) {
+                $variationSeed = (int) (microtime(true) * 1000) & 0x7FFFFFFF;
+            }
+        }
+
+        $geminiKey = getenv('GEMINI_API_KEY') ?: '';
+        $openaiKey = getenv('OPENAI_API_KEY') ?: '';
+        $prompt = self::buildTopicLlmPrompt($topic, $count, $semester, $difficulty, $setTitle, $excludePrompts, $variationSeed);
+
+        if ($geminiKey !== '') {
+            $model = getenv('GEMINI_MODEL') ?: 'gemini-2.5-flash';
+            $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . urlencode($model) . ':generateContent?key=' . urlencode($geminiKey);
+            $payload = [
+                'contents' => [['parts' => [['text' => $prompt]]]],
+                'generationConfig' => [
+                    'temperature' => empty($excludePrompts) ? 0.4 : 0.75,
+                    'responseMimeType' => 'application/json',
+                ]
+            ];
+            $resp = self::httpPostJson($url, $payload, []);
+            if (!$resp['ok']) {
+                return ['ok' => false, 'mode' => 'gemini', 'questions' => [], 'error' => 'Gemini generation failed: ' . $resp['error']];
+            }
+            $body = json_decode($resp['body'], true);
+            $rawText = $body['candidates'][0]['content']['parts'][0]['text'] ?? '';
+            return self::parseAndVerifyLlmJson($rawText, 'gemini');
+        }
+
+        if ($openaiKey !== '') {
+            $model = getenv('OPENAI_MODEL') ?: 'gpt-4o-mini';
+            $payload = [
+                'model' => $model,
+                'temperature' => empty($excludePrompts) ? 0.4 : 0.75,
+                'response_format' => ['type' => 'json_object'],
+                'messages' => [
+                    ['role' => 'system', 'content' => 'Return valid JSON only matching the requested schema.'],
+                    ['role' => 'user', 'content' => $prompt],
+                ]
+            ];
+            $resp = self::httpPostJson(
+                'https://api.openai.com/v1/chat/completions',
+                $payload,
+                ['Authorization: Bearer ' . $openaiKey]
+            );
+            if (!$resp['ok']) {
+                return ['ok' => false, 'mode' => 'openai', 'questions' => [], 'error' => 'OpenAI generation failed: ' . $resp['error']];
+            }
+            $body = json_decode($resp['body'], true);
+            $rawText = $body['choices'][0]['message']['content'] ?? '';
+            return self::parseAndVerifyLlmJson($rawText, 'openai');
+        }
+
+        return self::generateTopicHeuristic($topic, $count, $difficulty, $excludePrompts, $variationSeed);
+    }
+
+    private static function buildTopicLlmPrompt(
+        string $topic,
+        int $count,
+        int $semester,
+        string $difficulty,
+        string $setTitle,
+        array $excludePrompts = [],
+        int $variationSeed = 1
+    ): string {
+        $avoidSection = '';
+        if (!empty($excludePrompts)) {
+            $lines = array_map(fn($p) => '- ' . substr(trim((string) $p), 0, 200), array_slice($excludePrompts, 0, 12));
+            $avoidSection = "\nREGENERATION REQUIREMENT (variation seed {$variationSeed}):\nDo NOT repeat or closely paraphrase any of these prompts:\n" . implode("\n", $lines) . "\n";
+        }
+        $diffNote = $difficulty === 'Mixed'
+            ? 'Include a progressive mix of Easy and Medium (plus optional Hard) questions.'
+            : "Set every question's difficulty to \"{$difficulty}\".";
+
+        return <<<PROMPT
+You are a database systems instructor creating SQL practice questions for Semester {$semester} ("{$setTitle}") on the topic: "{$topic}".
+Generate exactly {$count} simple, clean, beginner-friendly SQL practice questions focused directly on "{$topic}".
+{$diffNote}
+{$avoidSection}
+Return ONLY a JSON object with a single top-level key "questions" containing an array of question objects.
+
+Each question object must match this schema:
+- "question_type": "query" (for SELECT/WITH), "dml" (for INSERT/UPDATE/DELETE), or "short_answer" (only if the topic is purely conceptual theory)
+- "topic": concise subtopic name
+- "difficulty": "Easy" | "Medium" | "Hard"
+- "prompt": short, clear student-facing question statement
+- "source_excerpt": "Topic: {$topic}"
+- "points": number (5, 10, or 15)
+- "time_limit_seconds": integer (180 to 420)
+- "grading_criteria": short one-sentence criteria
+- "order_sensitive": boolean (true only when the prompt specifies an ORDER BY requirement)
+- "strict_column_names": boolean (false unless specific aliases are explicitly required)
+
+For "query" questions (simple, valid SQLite 3 syntax only!):
+- "schema_sql": clean CREATE TABLE statements
+- "reference_sql": simple, easy-to-read single SELECT or WITH query
+- "test_cases": array of at least 2 objects (1 visible sample with "is_hidden": false, weight 1; 1 hidden edge-case test with "is_hidden": true, weight 2), each with "name", "description", "fixture_sql", "weight", "is_hidden".
+
+For "dml" questions (SQLite 3 syntax only):
+- "schema_sql": clean CREATE TABLE statements
+- "reference_sql": simple INSERT, UPDATE, or DELETE statement
+- "test_cases": array of at least 2 objects, each with "fixture_sql", "verify_sql" (SELECT verifying resulting rows), "weight", "is_hidden".
+
+For "short_answer" questions:
+- "rubric_keywords": array of 3-5 key terms.
+
+If the topic is completely unrelated to SQL or databases, return {"error": "Topic is not related to SQL or databases."}.
+PROMPT;
+    }
+
+    private static function generateTopicHeuristic(
+        string $topic,
+        int $count,
+        string $difficulty,
+        array $excludePrompts,
+        int $variationSeed
+    ): array {
+        $topicLower = strtolower($topic);
+        $topicWords = array_values(array_filter(preg_split('/[^a-z0-9]+/', $topicLower), fn($w) => strlen($w) >= 2));
+
+        $isBroadSql = (strpos($topicLower, 'sql') !== false || strpos($topicLower, 'database') !== false || strpos($topicLower, 'dbms') !== false || strpos($topicLower, 'rdbms') !== false || strpos($topicLower, 'query') !== false || strpos($topicLower, 'basics') !== false);
+
+        $allPool = [];
+        foreach (self::conceptQuestionTemplates($variationSeed) as $tpl) {
+            $q = $tpl['question'];
+            $q['source_excerpt'] = "Topic: {$topic}";
+            $allPool[] = ['q' => $q, 'kw' => $tpl['keywords']];
+        }
+        foreach (self::theoryQuestionTemplates() as $tpl) {
+            $q = $tpl['question'];
+            $q['source_excerpt'] = "Topic: {$topic}";
+            $allPool[] = ['q' => $q, 'kw' => $tpl['keywords']];
+        }
+
+        $scored = [];
+        $anySpecificMatch = false;
+        foreach ($allPool as $item) {
+            $q = $item['q'];
+            $haystack = strtolower($q['topic'] . ' ' . $q['prompt'] . ' ' . implode(' ', $item['kw']));
+            $score = 0;
+
+            if (strpos($topicLower, 'crud') !== false || strpos($topicLower, 'curd') !== false) {
+                if (in_array($q['question_type'], ['dml', 'ddl'], true) || strpos(strtolower($q['topic']), 'filtering') !== false) {
+                    $score += 6;
+                }
+            }
+            if (strpos(strtolower($q['topic']), $topicLower) !== false || strpos($topicLower, strtolower($q['topic'])) !== false) {
+                $score += 8;
+            }
+            foreach ($topicWords as $w) {
+                if (in_array($w, ['sql', 'and', 'the', 'for', 'with', 'using', 'practice', 'questions', 'basics'], true)) {
+                    continue;
+                }
+                if (strpos(strtolower($q['topic']), $w) !== false) {
+                    $score += 4;
+                } elseif (strpos($haystack, $w) !== false) {
+                    $score += 2;
+                }
+            }
+
+            if ($score > 0) {
+                $anySpecificMatch = true;
+            }
+            if ($difficulty !== 'Mixed' && $q['difficulty'] === $difficulty) {
+                $score += 1;
+            }
+
+            $scored[] = ['score' => $score, 'q' => $q];
+        }
+
+        if (!$anySpecificMatch && !$isBroadSql) {
+            return [
+                'ok' => false,
+                'mode' => 'topic_heuristic',
+                'questions' => [],
+                'error' => "Topic \"{$topic}\" did not match built-in SQL templates. Try a SQL topic such as Joins, GROUP BY, HAVING, Subqueries, CRUD, INSERT/UPDATE/DELETE, WHERE, Constraints, Normalization, or ACID — or set GEMINI_API_KEY / OPENAI_API_KEY on the server for full AI topic generation."
+            ];
+        }
+
+        $matchedCandidates = array_map(fn($x) => $x['q'], array_values(array_filter($scored, fn($x) => $x['score'] > 0)));
+        if (count($matchedCandidates) < $count) {
+            // Fill remaining slots from the broader SQL pool (preferring requested difficulty)
+            $rest = array_values(array_filter($scored, fn($x) => $x['score'] === 0));
+            $rest = self::seededShuffle($rest, $variationSeed + 31);
+            if ($difficulty !== 'Mixed') {
+                usort($rest, fn($a, $b) => ($b['q']['difficulty'] === $difficulty ? 1 : 0) <=> ($a['q']['difficulty'] === $difficulty ? 1 : 0));
+            }
+            foreach ($rest as $r) {
+                $matchedCandidates[] = $r['q'];
+            }
+        }
+
+        // Verify in SqlSandbox before choosing fresh vs excluded
+        $verified = self::verifyCandidates($matchedCandidates, 'topic_heuristic');
+        if (!$verified['ok']) {
+            return $verified;
+        }
+
+        $excludedNorms = array_map([self::class, 'normalizePrompt'], $excludePrompts);
+        $fresh = [];
+        $seen = [];
+        foreach ($verified['questions'] as $q) {
+            if (in_array(self::normalizePrompt($q['prompt']), $excludedNorms, true)) {
+                $seen[] = $q;
+            } else {
+                $fresh[] = $q;
+            }
+        }
+
+        // Keep top topic relevance while shuffling ties with variationSeed
+        $topCount = min(count($fresh), max($count, 6));
+        $freshTop = self::seededShuffle(array_slice($fresh, 0, $topCount), $variationSeed);
+        $freshRest = self::seededShuffle(array_slice($fresh, $topCount), $variationSeed + 17);
+        $seen = self::seededShuffle($seen, $variationSeed + 97);
+
+        $ordered = array_merge($freshTop, $freshRest, $seen);
+        $verified['questions'] = array_slice($ordered, 0, $count);
+        return $verified;
     }
 
     /**
@@ -327,7 +582,7 @@ Each question object must match this schema:
 - "order_sensitive": boolean (true only when the prompt specifies an ORDER BY requirement)
 - "strict_column_names": boolean (false unless specific column aliases are required)
 
-For "query" questions (must use valid SQLite 3 syntax only!):
+For "query" questions (must use valid SQLite 3 syntax, simple and beginner-friendly SQL!):
 - "schema_sql": CREATE TABLE statements
 - "reference_sql": single read-only SELECT or WITH query solving the prompt cleanly
 - "test_cases": array of at least 2 objects (1 visible sample with "is_hidden": false, weight 1; 1 hidden edge-case test with "is_hidden": true, weight 2), each with "name", "description", "fixture_sql", "weight", "is_hidden".
@@ -1021,7 +1276,7 @@ PROMPT;
                     'time_limit_seconds' => 180,
                     'grading_criteria' => "Must filter strictly greater than {$salCut} and sort by salary DESC, name ASC. Column aliases are flexible.",
                     'schema_sql' => $empSchema,
-                    'reference_sql' => "SELECT name, salary FROM employees WHERE salary > {$salCut} ORDER BY salary DESC, name ASC;",
+                    'reference_sql' => "SELECT name, salary\nFROM employees\nWHERE salary > {$salCut}\nORDER BY salary DESC, name ASC;",
                     'order_sensitive' => 1,
                     'strict_column_names' => 0,
                     'test_cases' => [
@@ -1121,7 +1376,7 @@ PROMPT;
                     'time_limit_seconds' => 240,
                     'grading_criteria' => 'Must join employees to departments on dept_id = id. Any equivalent INNER JOIN or WHERE join passes; row order is flexible.',
                     'schema_sql' => $empSchema,
-                    'reference_sql' => 'SELECT e.name AS employee_name, d.name AS department_name FROM employees e INNER JOIN departments d ON e.dept_id = d.id;',
+                    'reference_sql' => "SELECT e.name, d.name\nFROM employees e\nJOIN departments d ON e.dept_id = d.id;",
                     'order_sensitive' => 0,
                     'strict_column_names' => 0,
                     'test_cases' => [
@@ -1141,7 +1396,7 @@ PROMPT;
                     'time_limit_seconds' => 300,
                     'grading_criteria' => 'Must handle customers with zero orders and customers with only non-paid orders (NOT EXISTS, LEFT JOIN ... IS NULL, or NOT IN all pass).',
                     'schema_sql' => $orderSchema,
-                    'reference_sql' => "SELECT c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.id AND o.status = 'paid');",
+                    'reference_sql' => "SELECT name\nFROM customers\nWHERE id NOT IN (\n  SELECT customer_id FROM orders WHERE status = 'paid'\n);",
                     'order_sensitive' => 0,
                     'strict_column_names' => 0,
                     'test_cases' => [
@@ -1161,7 +1416,7 @@ PROMPT;
                     'time_limit_seconds' => 300,
                     'grading_criteria' => 'Must group by department and compute SUM(salary). Row order and aliases are flexible.',
                     'schema_sql' => $empSchema,
-                    'reference_sql' => 'SELECT d.name, SUM(e.salary) AS total_salary FROM departments d JOIN employees e ON e.dept_id = d.id GROUP BY d.id, d.name;',
+                    'reference_sql' => "SELECT d.name, SUM(e.salary)\nFROM departments d\nJOIN employees e ON e.dept_id = d.id\nGROUP BY d.name;",
                     'order_sensitive' => 0,
                     'strict_column_names' => 0,
                     'test_cases' => [
@@ -1201,7 +1456,7 @@ PROMPT;
                     'time_limit_seconds' => 300,
                     'grading_criteria' => "Must filter status = 'paid' before aggregation and apply HAVING SUM(amount) > 300 (strictly greater). Equivalent CTE/subquery solutions pass.",
                     'schema_sql' => $orderSchema,
-                    'reference_sql' => "SELECT c.name, SUM(o.amount) AS total_paid FROM customers c JOIN orders o ON o.customer_id = c.id WHERE o.status = 'paid' GROUP BY c.id, c.name HAVING SUM(o.amount) > 300;",
+                    'reference_sql' => "SELECT c.name, SUM(o.amount)\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nWHERE o.status = 'paid'\nGROUP BY c.name\nHAVING SUM(o.amount) > 300;",
                     'order_sensitive' => 0,
                     'strict_column_names' => 0,
                     'test_cases' => [

@@ -382,32 +382,20 @@ export default function StudentSqlPractice() {
                             <p className="text-xs text-muted-foreground">
                               {q.feedback?.summary || 'No feedback available.'}
                             </p>
-                            {q.grading_criteria && (
-                              <p className="text-xs text-muted-foreground">
-                                Criteria: {q.grading_criteria}
-                              </p>
-                            )}
-                            {q.feedback?.test_results?.length > 0 && (
-                              <div className="flex flex-wrap gap-1.5 pt-1">
-                                {q.feedback.test_results.map((tr, tIdx) => (
-                                  <Badge
-                                    key={tIdx}
-                                    variant="secondary"
-                                    className={
-                                      tr.passed
-                                        ? 'bg-success/10 text-success text-[11px]'
-                                        : 'bg-destructive/10 text-destructive text-[11px]'
-                                    }
-                                  >
-                                    {tr.name}: {tr.passed ? 'Passed' : tr.reason?.replace(/_/g, ' ') || 'Failed'}
-                                  </Badge>
-                                ))}
-                              </div>
-                            )}
                             {q.reference_sql && (
-                              <div className="space-y-1 pt-2">
+                              <div className="space-y-1 pt-1">
+                                {q.student_answer?.trim() && (
+                                  <div className="space-y-1 pb-1">
+                                    <span className="text-[11px] font-semibold text-muted-foreground block">
+                                      Your Query
+                                    </span>
+                                    <pre className="bg-muted p-2 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                                      {q.student_answer}
+                                    </pre>
+                                  </div>
+                                )}
                                 <span className="text-[11px] font-semibold text-success block">
-                                  Correct SQL Query
+                                  Correct Query
                                 </span>
                                 <pre className="bg-success/5 border border-success/20 p-2 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
                                   {q.reference_sql}
@@ -415,7 +403,7 @@ export default function StudentSqlPractice() {
                               </div>
                             )}
                             {q.visible_expected_outputs?.length > 0 && (
-                              <div className="space-y-2 pt-2">
+                              <div className="space-y-2 pt-1">
                                 {q.visible_expected_outputs.map((exp, eIdx) => {
                                   const matchingRes = (q.feedback?.test_results || []).find(
                                     (tr) => !tr.is_hidden && tr.name === exp.name && tr.actual_preview
@@ -424,14 +412,14 @@ export default function StudentSqlPractice() {
                                     <div key={eIdx} className={cn('grid gap-2', matchingRes ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
                                       <div className="space-y-1">
                                         <span className="text-[11px] font-semibold text-success block">
-                                          Correct Output ({exp.name})
+                                          Correct Output
                                         </span>
                                         <ResultTable data={exp.expected_preview} />
                                       </div>
                                       {matchingRes && (
                                         <div className="space-y-1">
                                           <span className="text-[11px] font-semibold text-muted-foreground block">
-                                            Your Output ({matchingRes.name})
+                                            Your Output
                                           </span>
                                           <ResultTable data={matchingRes.actual_preview} />
                                         </div>

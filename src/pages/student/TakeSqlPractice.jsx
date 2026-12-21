@@ -648,11 +648,6 @@ export default function TakeSqlPractice() {
                       <p className="text-xs text-muted-foreground">
                         {q.feedback?.summary || 'No feedback available.'}
                       </p>
-                      {q.grading_criteria && (
-                        <p className="text-xs text-muted-foreground">
-                          Criteria: {q.grading_criteria}
-                        </p>
-                      )}
                     </div>
                   </div>
                   <div className="text-right flex-shrink-0">
@@ -664,7 +659,7 @@ export default function TakeSqlPractice() {
                 </div>
 
                 {q.feedback?.test_results?.length > 0 && (
-                  <div className="flex flex-wrap gap-2 pl-8">
+                  <div className="flex flex-wrap gap-1.5 pl-8">
                     {q.feedback.test_results.map((tr, tIdx) => (
                       <Badge
                         key={tIdx}
@@ -675,57 +670,65 @@ export default function TakeSqlPractice() {
                             : 'bg-destructive/10 text-destructive text-xs'
                         }
                       >
-                        {tr.name}: {tr.passed ? 'Passed' : tr.reason?.replace(/_/g, ' ') || 'Failed'}
+                        {tr.name}: {tr.passed ? 'Passed' : 'Failed'}
                       </Badge>
                     ))}
                   </div>
                 )}
 
                 {q.reference_sql && (
-                  <div className="space-y-1 pl-8 pt-1">
-                    <span className="text-xs font-semibold text-success block">Correct SQL Query</span>
-                    <pre className="bg-success/5 border border-success/20 p-2.5 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
-                      {q.reference_sql}
-                    </pre>
+                  <div className={cn('grid gap-3 pl-8', q.student_answer?.trim() ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+                    {q.student_answer?.trim() && (
+                      <div className="space-y-1">
+                        <span className="text-xs font-semibold text-muted-foreground block">Your Query</span>
+                        <pre className="bg-muted p-2.5 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                          {q.student_answer}
+                        </pre>
+                      </div>
+                    )}
+                    <div className="space-y-1">
+                      <span className="text-xs font-semibold text-success block">Correct Query</span>
+                      <pre className="bg-success/5 border border-success/20 p-2.5 rounded-md text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                        {q.reference_sql}
+                      </pre>
+                    </div>
                   </div>
                 )}
 
                 {q.visible_expected_outputs?.length > 0 && (
-                  <div className="space-y-3 pl-8 pt-1">
+                  <div className="space-y-2 pl-8">
                     {q.visible_expected_outputs.map((exp, eIdx) => {
                       const matchingRes = (q.feedback?.test_results || []).find(
                         (tr) => !tr.is_hidden && tr.name === exp.name && tr.actual_preview
                       );
                       return (
-                        <div key={eIdx} className="space-y-2">
-                          <div className={cn('grid gap-3', matchingRes ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
-                            <div className="space-y-1">
-                              <span className="text-xs font-semibold text-success">
-                                Correct Output ({exp.name})
-                              </span>
-                              <ResultTable data={exp.expected_preview} />
-                            </div>
-                            {matchingRes && (
-                              <div className="space-y-1">
-                                <span className="text-xs font-semibold text-muted-foreground">
-                                  Your Output ({matchingRes.name})
-                                </span>
-                                <ResultTable data={matchingRes.actual_preview} />
-                              </div>
-                            )}
+                        <div key={eIdx} className={cn('grid gap-3', matchingRes ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+                          <div className="space-y-1">
+                            <span className="text-xs font-semibold text-success block">
+                              Correct Output
+                            </span>
+                            <ResultTable data={exp.expected_preview} />
                           </div>
+                          {matchingRes && (
+                            <div className="space-y-1">
+                              <span className="text-xs font-semibold text-muted-foreground block">
+                                Your Output
+                              </span>
+                              <ResultTable data={matchingRes.actual_preview} />
+                            </div>
+                          )}
                         </div>
                       );
                     })}
-                    <p className="text-[11px] text-muted-foreground">
-                      Hidden grading test cases and source PDFs remain private. Any equivalent valid SQL query earns credit during grading.
-                    </p>
                   </div>
                 )}
               </div>
             );
           })}
         </div>
+        <p className="text-xs text-muted-foreground text-center">
+          Hidden tests and source PDFs stay private. Equivalent SQL queries earn credit.
+        </p>
       </div>
     );
   }

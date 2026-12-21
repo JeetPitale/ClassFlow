@@ -307,6 +307,8 @@ elseif ($method === 'GET' && $uri === '/api/sql-practice/sets')
     SqlPracticeController::index();
 elseif ($method === 'POST' && $uri === '/api/sql-practice/sets/generate')
     SqlPracticeController::generateFromPdf();
+elseif ($method === 'POST' && $uri === '/api/sql-practice/sets/generate-topic')
+    SqlPracticeController::generateFromTopic();
 elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)$/', $uri, $m))
     SqlPracticeController::show($m[1]);
 elseif ($method === 'PUT' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)$/', $uri, $m))
