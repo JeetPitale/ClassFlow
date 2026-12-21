@@ -680,6 +680,39 @@ export default function TakeSqlPractice() {
                     ))}
                   </div>
                 )}
+
+                {q.visible_expected_outputs?.length > 0 && (
+                  <div className="space-y-3 pl-8 pt-1">
+                    {q.visible_expected_outputs.map((exp, eIdx) => {
+                      const matchingRes = (q.feedback?.test_results || []).find(
+                        (tr) => !tr.is_hidden && tr.name === exp.name && tr.actual_preview
+                      );
+                      return (
+                        <div key={eIdx} className="space-y-2">
+                          <div className={cn('grid gap-3', matchingRes ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+                            <div className="space-y-1">
+                              <span className="text-xs font-semibold text-success">
+                                Correct Output ({exp.name})
+                              </span>
+                              <ResultTable data={exp.expected_preview} />
+                            </div>
+                            {matchingRes && (
+                              <div className="space-y-1">
+                                <span className="text-xs font-semibold text-muted-foreground">
+                                  Your Output ({matchingRes.name})
+                                </span>
+                                <ResultTable data={matchingRes.actual_preview} />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <p className="text-[11px] text-muted-foreground">
+                      Hidden grading test cases and reference SQL solutions remain private.
+                    </p>
+                  </div>
+                )}
               </div>
             );
           })}

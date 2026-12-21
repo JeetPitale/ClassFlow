@@ -1332,6 +1332,27 @@ class SqlPracticeController
                 unset($tr);
             }
 
+            $visibleExpectedOutputs = [];
+            if (in_array($q['question_type'] ?? 'query', ['query', 'dml', 'ddl'], true)) {
+                foreach ($q['test_cases'] ?? [] as $tc) {
+                    if (!empty($tc['is_hidden']) && !$isTeacherViewer) {
+                        continue;
+                    }
+                    $expectedDecoded = json_decode($tc['expected_result_json'] ?? 'null', true);
+                    if (is_array($expectedDecoded) && isset($expectedDecoded['columns'], $expectedDecoded['rows'])) {
+                        $visibleExpectedOutputs[] = [
+                            'name' => !empty($tc['is_hidden']) ? (($tc['name'] ?? 'Hidden Test') . ' (Hidden)') : ($tc['name'] ?? 'Sample Test'),
+                            'is_hidden' => !empty($tc['is_hidden']),
+                            'expected_preview' => [
+                                'columns' => $expectedDecoded['columns'],
+                                'rows' => array_slice($expectedDecoded['rows'], 0, 20),
+                                'row_count' => count($expectedDecoded['rows']),
+                            ],
+                        ];
+                    }
+                }
+            }
+
             $item = [
                 'question_id' => $qid,
                 'question_type' => $q['question_type'],
@@ -1346,6 +1367,7 @@ class SqlPracticeController
                 'score' => $aq && $aq['score'] !== null ? (float) $aq['score'] : 0.0,
                 'max_score' => (float) $q['points'],
                 'feedback' => $feedback,
+                'visible_expected_outputs' => $visibleExpectedOutputs,
             ];
 
             // Only teachers/admins see private reference solutions & hidden test details

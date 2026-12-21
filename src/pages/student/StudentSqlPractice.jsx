@@ -51,6 +51,44 @@ function formatTotalMinutes(seconds) {
   return `${mins} min`;
 }
 
+function ResultTable({ data }) {
+  if (!data || !Array.isArray(data.columns)) return null;
+  return (
+    <div className="overflow-x-auto border rounded-md bg-background">
+      <table className="w-full text-xs font-mono">
+        <thead className="bg-muted">
+          <tr>
+            {data.columns.map((col, idx) => (
+              <th key={idx} className="px-2 py-1 text-left font-semibold border-b whitespace-nowrap">
+                {col}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {data.rows.length === 0 ? (
+            <tr>
+              <td colSpan={Math.max(1, data.columns.length)} className="px-2 py-1.5 text-muted-foreground italic">
+                (0 rows)
+              </td>
+            </tr>
+          ) : (
+            data.rows.map((row, rIdx) => (
+              <tr key={rIdx} className="border-b last:border-b-0">
+                {row.map((cell, cIdx) => (
+                  <td key={cIdx} className="px-2 py-1 whitespace-nowrap">
+                    {cell === null ? <span className="text-muted-foreground italic">NULL</span> : String(cell)}
+                  </td>
+                ))}
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function StudentSqlPractice() {
   const navigate = useNavigate();
   const { toast } = useToast();
@@ -364,6 +402,33 @@ export default function StudentSqlPractice() {
                                     {tr.name}: {tr.passed ? 'Passed' : tr.reason?.replace(/_/g, ' ') || 'Failed'}
                                   </Badge>
                                 ))}
+                              </div>
+                            )}
+                            {q.visible_expected_outputs?.length > 0 && (
+                              <div className="space-y-2 pt-2">
+                                {q.visible_expected_outputs.map((exp, eIdx) => {
+                                  const matchingRes = (q.feedback?.test_results || []).find(
+                                    (tr) => !tr.is_hidden && tr.name === exp.name && tr.actual_preview
+                                  );
+                                  return (
+                                    <div key={eIdx} className={cn('grid gap-2', matchingRes ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1')}>
+                                      <div className="space-y-1">
+                                        <span className="text-[11px] font-semibold text-success block">
+                                          Correct Output ({exp.name})
+                                        </span>
+                                        <ResultTable data={exp.expected_preview} />
+                                      </div>
+                                      {matchingRes && (
+                                        <div className="space-y-1">
+                                          <span className="text-[11px] font-semibold text-muted-foreground block">
+                                            Your Output ({matchingRes.name})
+                                          </span>
+                                          <ResultTable data={matchingRes.actual_preview} />
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
