@@ -347,7 +347,7 @@ export default function StudentSqlPractice() {
             </div>
           ) : (
             <>
-              <ScrollArea className="max-h-[60vh]">
+              <div className="max-h-[60vh] overflow-y-auto pr-2 scrollbar-thin">
                 <div className="space-y-4 pr-4">
                   {reviewData.questions.map((q, index) => {
                     const isFull = Number(q.score) >= Number(q.max_score) && Number(q.max_score) > 0;
@@ -435,7 +435,7 @@ export default function StudentSqlPractice() {
                     );
                   })}
                 </div>
-              </ScrollArea>
+              </div>
               <div className="flex justify-between items-center pt-4 border-t">
                 <div className="text-sm text-muted-foreground">
                   Full credit:{' '}

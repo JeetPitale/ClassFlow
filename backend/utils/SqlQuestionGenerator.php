@@ -244,7 +244,7 @@ PROMPT;
             $score = 0;
 
             if (strpos($topicLower, 'crud') !== false || strpos($topicLower, 'curd') !== false) {
-                if (in_array($q['question_type'], ['dml', 'ddl'], true) || strpos(strtolower($q['topic']), 'filtering') !== false) {
+                if (in_array($q['question_type'], ['dml', 'ddl'], true)) {
                     $score += 6;
                 }
             }
@@ -281,7 +281,12 @@ PROMPT;
             ];
         }
 
-        $matchedCandidates = array_map(fn($x) => $x['q'], array_values(array_filter($scored, fn($x) => $x['score'] > 0)));
+        $matchedItems = array_values(array_filter($scored, fn($x) => $x['score'] > 0));
+        // Shuffle first so ties vary across regenerations, then sort strictly by relevance score DESC
+        $matchedItems = self::seededShuffle($matchedItems, $variationSeed);
+        usort($matchedItems, fn($a, $b) => $b['score'] <=> $a['score']);
+        $matchedCandidates = array_map(fn($x) => $x['q'], $matchedItems);
+
         if (count($matchedCandidates) < $count) {
             // Fill remaining slots from the broader SQL pool (preferring requested difficulty)
             $rest = array_values(array_filter($scored, fn($x) => $x['score'] === 0));
@@ -311,13 +316,8 @@ PROMPT;
             }
         }
 
-        // Keep top topic relevance while shuffling ties with variationSeed
-        $topCount = min(count($fresh), max($count, 6));
-        $freshTop = self::seededShuffle(array_slice($fresh, 0, $topCount), $variationSeed);
-        $freshRest = self::seededShuffle(array_slice($fresh, $topCount), $variationSeed + 17);
-        $seen = self::seededShuffle($seen, $variationSeed + 97);
-
-        $ordered = array_merge($freshTop, $freshRest, $seen);
+        // Keep relevance order (already tie-shuffled by $variationSeed), preferring fresh questions first
+        $ordered = array_merge($fresh, $seen);
         $verified['questions'] = array_slice($ordered, 0, $count);
         return $verified;
     }

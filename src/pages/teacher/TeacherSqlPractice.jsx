@@ -1097,7 +1097,7 @@ export default function TeacherSqlPractice() {
 
       {/* Review Drafts / Manage Set Dialog */}
       <Dialog open={reviewOpen} onOpenChange={setReviewOpen}>
-        <DialogContent className="max-w-5xl max-h-[92vh] flex flex-col">
+        <DialogContent className="max-w-5xl h-[90vh] max-h-[90vh] flex flex-col overflow-hidden">
           <DialogHeader>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pr-6">
               <div>
@@ -1164,7 +1164,7 @@ export default function TeacherSqlPractice() {
               <Loader2 className="w-8 h-8 animate-spin text-muted-foreground" />
             </div>
           ) : (
-            <ScrollArea className="flex-1 pr-4 mt-2">
+            <div className="flex-1 min-h-0 overflow-y-auto pr-2 mt-2 scrollbar-thin">
               <div className="space-y-4 pb-4">
                 {(activeSet.generation_mode === 'grounded_heuristic' || activeSet.generation_mode === 'topic_heuristic') && activeSet.status === 'draft' && (
                   <Alert>
@@ -1329,7 +1329,7 @@ export default function TeacherSqlPractice() {
                   ))
                 )}
               </div>
-            </ScrollArea>
+            </div>
           )}
         </DialogContent>
       </Dialog>
@@ -1653,14 +1653,14 @@ export default function TeacherSqlPractice() {
 
       {/* Attempt Breakdown Dialog */}
       <Dialog open={attemptDetailOpen} onOpenChange={setAttemptDetailOpen}>
-        <DialogContent className="max-w-3xl max-h-[85vh]">
+        <DialogContent className="max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
           <DialogHeader>
             <DialogTitle>Attempt Breakdown: {attemptDetail?.set?.title}</DialogTitle>
             <DialogDescription>
               Score: {attemptDetail?.attempt?.score} / {attemptDetail?.attempt?.max_score} ({attemptDetail?.attempt?.percentage}%) • Status: {attemptDetail?.attempt?.status?.replace(/_/g, ' ')}
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="max-h-[60vh] pr-4">
+          <div className="flex-1 min-h-0 overflow-y-auto pr-2 scrollbar-thin">
             <div className="space-y-3">
               {attemptDetail?.questions?.map((item, idx) => (
                 <div key={item.question_id} className="border rounded-lg p-3 space-y-2 text-sm">
@@ -1698,7 +1698,7 @@ export default function TeacherSqlPractice() {
                 </div>
               ))}
             </div>
-          </ScrollArea>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
