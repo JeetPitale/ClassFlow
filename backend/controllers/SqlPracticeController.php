@@ -362,11 +362,17 @@ class SqlPracticeController
             }
         }
 
+        $previousQuestions = $model->getQuestionsBySet((int) $id, false);
+        $excludePrompts = array_map(fn($q) => (string) ($q['prompt'] ?? ''), $previousQuestions);
+        $variationSeed = random_int(1, 1000000);
+
         $generation = SqlQuestionGenerator::generateFromText(
             $text,
             $questionCount,
             (int) $set['semester'],
-            (string) $set['title']
+            (string) $set['title'],
+            $excludePrompts,
+            $variationSeed
         );
         if (!$generation['ok']) {
             // Preserve existing drafts untouched on failure!
@@ -377,10 +383,26 @@ class SqlPracticeController
             Response::serverError('Failed to replace draft questions. Existing drafts were kept.');
         }
 
+        $prevNorms = array_map(fn($p) => strtolower(trim(preg_replace('/\s+/', ' ', $p))), $excludePrompts);
+        $changedCount = 0;
+        foreach ($generation['questions'] as $gq) {
+            $gNorm = strtolower(trim(preg_replace('/\s+/', ' ', (string) ($gq['prompt'] ?? ''))));
+            if (!in_array($gNorm, $prevNorms, true)) {
+                $changedCount++;
+            }
+        }
+
         $updated = $model->findSetById((int) $id);
         $updated['questions'] = $model->getQuestionsBySet((int) $id, true);
+        $updated['changed_count'] = $changedCount;
+        $updated['total_count'] = count($generation['questions']);
         unset($updated['extracted_text']);
-        Response::success($updated, 'Draft questions regenerated successfully.');
+        Response::success(
+            $updated,
+            $changedCount > 0
+                ? "Replaced {$changedCount} of " . count($generation['questions']) . " draft question(s) with new questions."
+                : 'No additional unique questions matched this PDF without an LLM key (GEMINI_API_KEY / OPENAI_API_KEY).'
+        );
     }
 
     public static function publishSet($id): void
@@ -413,9 +435,9 @@ class SqlPracticeController
             if ((int) $q['time_limit_seconds'] < 60) {
                 $validationErrors[] = "{$label}: Time limit must be at least 60 seconds.";
             }
-            if (($q['question_type'] ?? 'query') === 'query') {
+            if (in_array($q['question_type'] ?? 'query', ['query', 'dml', 'ddl'], true)) {
                 if (trim((string) $q['schema_sql']) === '' || trim((string) $q['reference_sql']) === '') {
-                    $validationErrors[] = "{$label}: Query questions require schema SQL and a reference solution.";
+                    $validationErrors[] = "{$label}: SQL questions require schema SQL and a reference solution.";
                     continue;
                 }
                 $testCases = $q['test_cases'] ?? [];
@@ -423,13 +445,14 @@ class SqlPracticeController
                     $validationErrors[] = "{$label}: At least one test case is required.";
                     continue;
                 }
+                $allowMut = in_array($q['question_type'] ?? 'query', ['dml', 'ddl'], true);
                 foreach ($testCases as $tIdx => $tc) {
                     $run = SqlSandbox::verifyAndComputeExpected(
                         (string) $q['schema_sql'],
                         (string) $tc['fixture_sql'],
                         (string) $q['reference_sql'],
                         $tc['verify_sql'] ?? null,
-                        false
+                        $allowMut
                     );
                     if (!$run['ok']) {
                         $validationErrors[] = "{$label} Test " . ($tIdx + 1) . ": " . $run['error'];
@@ -460,7 +483,7 @@ class SqlPracticeController
 
     private static function validateAndPrepareQuestionPayload(array $data): array
     {
-        $qType = in_array($data['question_type'] ?? 'query', ['query', 'mcq', 'short_answer'], true)
+        $qType = in_array($data['question_type'] ?? 'query', ['query', 'dml', 'ddl', 'mcq', 'short_answer'], true)
             ? $data['question_type']
             : 'query';
         $topic = trim((string) ($data['topic'] ?? 'SQL'));
@@ -501,13 +524,14 @@ class SqlPracticeController
             'test_cases' => [],
         ];
 
-        if ($qType === 'query') {
+        if (in_array($qType, ['query', 'dml', 'ddl'], true)) {
             $schemaSql = trim((string) ($data['schema_sql'] ?? ''));
             $referenceSql = trim((string) ($data['reference_sql'] ?? ''));
             $rawTestCases = is_array($data['test_cases'] ?? null) ? $data['test_cases'] : [];
+            $allowMut = in_array($qType, ['dml', 'ddl'], true);
 
             if ($schemaSql === '' || $referenceSql === '') {
-                Response::validationError(['sql' => 'Schema SQL and reference SQL solution are required for query questions.']);
+                Response::validationError(['sql' => 'Schema SQL and reference SQL solution are required for SQL questions.']);
             }
             if (empty($rawTestCases)) {
                 Response::validationError(['test_cases' => 'At least one test case with fixture SQL is required.']);
@@ -516,10 +540,14 @@ class SqlPracticeController
             $verifiedCases = [];
             foreach ($rawTestCases as $tIdx => $tc) {
                 $fixtureSql = trim((string) ($tc['fixture_sql'] ?? ''));
-                if ($fixtureSql === '') {
+                $verifySql = isset($tc['verify_sql']) && trim((string) $tc['verify_sql']) !== '' ? trim((string) $tc['verify_sql']) : null;
+                if ($fixtureSql === '' && !$allowMut) {
                     Response::validationError(['test_cases' => 'Test case #' . ($tIdx + 1) . ' requires fixture SQL.']);
                 }
-                $run = SqlSandbox::verifyAndComputeExpected($schemaSql, $fixtureSql, $referenceSql, $tc['verify_sql'] ?? null, false);
+                if ($allowMut && $verifySql === null) {
+                    Response::validationError(['test_cases' => 'DML/DDL test case #' . ($tIdx + 1) . ' requires a verification SELECT query (verify_sql).']);
+                }
+                $run = SqlSandbox::verifyAndComputeExpected($schemaSql, $fixtureSql, $referenceSql, $verifySql, $allowMut);
                 if (!$run['ok']) {
                     Response::validationError([
                         'reference_sql' => 'Reference solution failed on test case #' . ($tIdx + 1) . ': ' . $run['error']
@@ -669,7 +697,8 @@ class SqlPracticeController
             $existing,
             $otherPrompts,
             (int) $set['semester'],
-            (string) $set['title']
+            (string) $set['title'],
+            random_int(1, 1000000)
         );
         if (!$regen['ok'] || empty($regen['question'])) {
             Response::error($regen['error'] ?? 'Failed to regenerate question.', 422);

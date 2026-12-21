@@ -317,8 +317,14 @@ export default function TeacherSqlPractice() {
         question_count: Math.max(3, activeSet.questions?.length || 5),
       });
       if (res.data.success) {
-        setActiveSet(res.data.data);
-        toast({ title: 'Drafts Regenerated', description: 'Review the updated questions before publishing.' });
+        const updated = res.data.data;
+        const changed = updated.changed_count ?? null;
+        setActiveSet(updated);
+        toast({
+          title: changed === 0 ? 'No New Questions Available' : 'Drafts Regenerated',
+          description: res.data.message || 'Review the updated questions before publishing.',
+          variant: changed === 0 ? 'destructive' : 'default',
+        });
         fetchSets();
       }
     } catch (error) {
@@ -510,7 +516,7 @@ export default function TeacherSqlPractice() {
       strict_column_names: questionForm.strict_column_names,
     };
 
-    if (questionForm.question_type === 'query') {
+    if (['query', 'dml', 'ddl'].includes(questionForm.question_type)) {
       payload.schema_sql = questionForm.schema_sql;
       payload.reference_sql = questionForm.reference_sql;
       payload.test_cases = questionForm.test_cases;
@@ -1047,7 +1053,7 @@ export default function TeacherSqlPractice() {
                           <p className="text-foreground/90 mt-0.5">{q.grading_criteria || '—'}</p>
                         </div>
 
-                        {q.question_type === 'query' && (
+                        {['query', 'dml', 'ddl'].includes(q.question_type) && (
                           <>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                               <div>
@@ -1158,7 +1164,9 @@ export default function TeacherSqlPractice() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="query">SQL Query</SelectItem>
+                    <SelectItem value="query">SQL Query (SELECT)</SelectItem>
+                    <SelectItem value="dml">SQL DML (INSERT/UPDATE/DELETE)</SelectItem>
+                    <SelectItem value="ddl">SQL DDL</SelectItem>
                     <SelectItem value="short_answer">Short Answer</SelectItem>
                     <SelectItem value="mcq">MCQ</SelectItem>
                   </SelectContent>
@@ -1227,7 +1235,7 @@ export default function TeacherSqlPractice() {
               />
             </div>
 
-            {questionForm.question_type === 'query' && (
+            {['query', 'dml', 'ddl'].includes(questionForm.question_type) && (
               <>
                 <div className="flex flex-wrap gap-6">
                   <div className="flex items-center gap-2">
@@ -1342,6 +1350,14 @@ export default function TeacherSqlPractice() {
                         value={tc.fixture_sql}
                         onChange={(e) => updateTestCase(idx, 'fixture_sql', e.target.value)}
                       />
+                      {['dml', 'ddl'].includes(questionForm.question_type) && (
+                        <Input
+                          className="h-8 font-mono text-xs"
+                          placeholder="Verification SELECT SQL (e.g. SELECT * FROM table ORDER BY id;)"
+                          value={tc.verify_sql || ''}
+                          onChange={(e) => updateTestCase(idx, 'verify_sql', e.target.value)}
+                        />
+                      )}
                     </div>
                   ))}
                 </div>

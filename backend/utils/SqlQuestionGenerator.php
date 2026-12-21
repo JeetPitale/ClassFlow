@@ -6,11 +6,13 @@
  * - Uses Gemini REST API when GEMINI_API_KEY is configured in environment.
  * - Uses OpenAI REST API when OPENAI_API_KEY is configured in environment.
  * - Otherwise uses a deterministic PDF-grounded generator that parses SQL
- *   schemas/fixtures and database topics directly from the extracted PDF text.
+ *   schemas/fixtures (including Oracle-style types) and SQL/CRUD/database
+ *   concepts directly from the extracted PDF text.
  *
- * Every generated query question has its reference solution executed inside
- * SqlSandbox to verify syntax and compute expected results for all visible and
- * hidden test cases before saving as a draft.
+ * Supports variation seeds and excluded prompts so "Regenerate All" and
+ * single-question "Regenerate" produce genuinely different verified drafts.
+ * Every generated executable SQL question has its reference solution executed
+ * inside SqlSandbox before being returned.
  */
 
 require_once __DIR__ . '/SqlSandbox.php';
@@ -28,7 +30,9 @@ class SqlQuestionGenerator
         string $extractedText,
         int $count = 5,
         int $semester = 1,
-        string $setTitle = 'SQL Practice'
+        string $setTitle = 'SQL Practice',
+        array $excludePrompts = [],
+        ?int $variationSeed = null
     ): array {
         $count = max(1, min(12, $count));
         $trimmed = trim($extractedText);
@@ -41,40 +45,44 @@ class SqlQuestionGenerator
             ];
         }
 
+        if ($variationSeed === null) {
+            try {
+                $variationSeed = random_int(1, 1000000);
+            } catch (Throwable $e) {
+                $variationSeed = (int) (microtime(true) * 1000) & 0x7FFFFFFF;
+            }
+        }
+
         $geminiKey = getenv('GEMINI_API_KEY') ?: '';
         $openaiKey = getenv('OPENAI_API_KEY') ?: '';
 
         if ($geminiKey !== '') {
-            $llmResult = self::generateWithGemini($trimmed, $count, $semester, $setTitle, $geminiKey);
-            if ($llmResult['ok']) {
-                return $llmResult;
-            }
-            return $llmResult;
+            return self::generateWithGemini($trimmed, $count, $semester, $setTitle, $geminiKey, $excludePrompts, $variationSeed);
         }
 
         if ($openaiKey !== '') {
-            $llmResult = self::generateWithOpenAI($trimmed, $count, $semester, $setTitle, $openaiKey);
-            if ($llmResult['ok']) {
-                return $llmResult;
-            }
-            return $llmResult;
+            return self::generateWithOpenAI($trimmed, $count, $semester, $setTitle, $openaiKey, $excludePrompts, $variationSeed);
         }
 
-        return self::generateGroundedHeuristic($trimmed, $count);
+        return self::generateGroundedHeuristic($trimmed, $count, $excludePrompts, $variationSeed);
     }
 
     /**
-     * Regenerate a single draft question grounded in the PDF text.
+     * Regenerate a single draft question grounded in the PDF text, excluding the
+     * current prompt and sibling prompts whenever alternatives exist.
      */
     public static function regenerateOne(
         string $extractedText,
         array $existingQuestion,
         array $otherPrompts,
         int $semester = 1,
-        string $setTitle = 'SQL Practice'
+        string $setTitle = 'SQL Practice',
+        ?int $variationSeed = null
     ): array {
-        $targetCount = min(10, max(4, count($otherPrompts) + 2));
-        $result = self::generateFromText($extractedText, $targetCount, $semester, $setTitle);
+        $existingPrompt = (string) ($existingQuestion['prompt'] ?? '');
+        $excludePrompts = array_values(array_filter(array_merge([$existingPrompt], $otherPrompts), fn($p) => trim((string) $p) !== ''));
+
+        $result = self::generateFromText($extractedText, 12, $semester, $setTitle, $excludePrompts, $variationSeed);
         if (!$result['ok'] || empty($result['questions'])) {
             return [
                 'ok' => false,
@@ -84,13 +92,13 @@ class SqlQuestionGenerator
             ];
         }
 
-        $existingNorm = strtolower(trim($existingQuestion['prompt'] ?? ''));
-        $otherNorms = array_map(fn($p) => strtolower(trim((string) $p)), $otherPrompts);
-        $targetTopic = strtolower(trim($existingQuestion['topic'] ?? ''));
+        $existingNorm = self::normalizePrompt($existingPrompt);
+        $otherNorms = array_map([self::class, 'normalizePrompt'], $otherPrompts);
+        $targetTopic = strtolower(trim((string) ($existingQuestion['topic'] ?? '')));
 
-        // Prefer a verified candidate with same topic and different prompt
+        // 1. Prefer a fresh verified candidate not in existing or siblings with same topic
         foreach ($result['questions'] as $q) {
-            $pNorm = strtolower(trim($q['prompt']));
+            $pNorm = self::normalizePrompt($q['prompt']);
             if ($pNorm !== $existingNorm && !in_array($pNorm, $otherNorms, true)) {
                 if ($targetTopic !== '' && strtolower(trim($q['topic'])) === $targetTopic) {
                     return ['ok' => true, 'mode' => $result['mode'], 'question' => $q, 'error' => null];
@@ -98,17 +106,17 @@ class SqlQuestionGenerator
             }
         }
 
-        // Otherwise any verified candidate with a distinct prompt
+        // 2. Otherwise any fresh verified candidate distinct from existing and siblings
         foreach ($result['questions'] as $q) {
-            $pNorm = strtolower(trim($q['prompt']));
+            $pNorm = self::normalizePrompt($q['prompt']);
             if ($pNorm !== $existingNorm && !in_array($pNorm, $otherNorms, true)) {
                 return ['ok' => true, 'mode' => $result['mode'], 'question' => $q, 'error' => null];
             }
         }
 
-        // Fall back to first question differing from current prompt
+        // 3. Fallback: anything differing from current prompt
         foreach ($result['questions'] as $q) {
-            if (strtolower(trim($q['prompt'])) !== $existingNorm) {
+            if (self::normalizePrompt($q['prompt']) !== $existingNorm) {
                 return ['ok' => true, 'mode' => $result['mode'], 'question' => $q, 'error' => null];
             }
         }
@@ -123,7 +131,7 @@ class SqlQuestionGenerator
 
     /**
      * Validate and compute expected outputs via SqlSandbox for every candidate question.
-     * Drops invalid query questions; returns an error if zero valid questions remain.
+     * Drops invalid executable SQL questions; returns an error if zero valid questions remain.
      */
     public static function verifyCandidates(array $candidates, string $mode): array
     {
@@ -131,7 +139,7 @@ class SqlQuestionGenerator
         $errors = [];
 
         foreach ($candidates as $idx => $raw) {
-            $qType = in_array($raw['question_type'] ?? 'query', ['query', 'mcq', 'short_answer'], true)
+            $qType = in_array($raw['question_type'] ?? 'query', ['query', 'dml', 'ddl', 'mcq', 'short_answer'], true)
                 ? $raw['question_type']
                 : 'query';
             $prompt = trim((string) ($raw['prompt'] ?? ''));
@@ -149,15 +157,16 @@ class SqlQuestionGenerator
                 continue;
             }
 
-            if ($qType === 'query') {
+            if (in_array($qType, ['query', 'dml', 'ddl'], true)) {
                 $schemaSql = trim((string) ($raw['schema_sql'] ?? ''));
                 $referenceSql = trim((string) ($raw['reference_sql'] ?? ''));
                 $testCases = is_array($raw['test_cases'] ?? null) ? $raw['test_cases'] : [];
                 $orderSensitive = !empty($raw['order_sensitive']) ? 1 : 0;
                 $strictCols = !empty($raw['strict_column_names']) ? 1 : 0;
+                $allowMutations = in_array($qType, ['dml', 'ddl'], true);
 
                 if ($schemaSql === '' || $referenceSql === '' || empty($testCases)) {
-                    $errors[] = "Query question #{$idx} missing schema, reference solution, or test cases.";
+                    $errors[] = "SQL question #{$idx} missing schema, reference solution, or test cases.";
                     continue;
                 }
 
@@ -165,12 +174,18 @@ class SqlQuestionGenerator
                 $tcFailed = false;
                 foreach ($testCases as $tIdx => $tc) {
                     $fixtureSql = trim((string) ($tc['fixture_sql'] ?? ''));
-                    if ($fixtureSql === '') {
+                    $verifySql = isset($tc['verify_sql']) && trim((string) $tc['verify_sql']) !== '' ? trim((string) $tc['verify_sql']) : null;
+                    if ($fixtureSql === '' && !$allowMutations) {
                         $tcFailed = true;
                         $errors[] = "Question #{$idx} test case #{$tIdx} missing fixture SQL.";
                         break;
                     }
-                    $run = SqlSandbox::verifyAndComputeExpected($schemaSql, $fixtureSql, $referenceSql, null, false);
+                    if ($allowMutations && $verifySql === null) {
+                        $tcFailed = true;
+                        $errors[] = "DML/DDL question #{$idx} test case #{$tIdx} missing verify_sql.";
+                        break;
+                    }
+                    $run = SqlSandbox::verifyAndComputeExpected($schemaSql, $fixtureSql, $referenceSql, $verifySql, $allowMutations);
                     if (!$run['ok']) {
                         $tcFailed = true;
                         $errors[] = "Question #{$idx} reference SQL failed verification: " . $run['error'];
@@ -180,7 +195,7 @@ class SqlQuestionGenerator
                         'name' => trim((string) ($tc['name'] ?? ($tIdx === 0 ? 'Sample Test' : 'Hidden Test ' . $tIdx))),
                         'description' => trim((string) ($tc['description'] ?? '')),
                         'fixture_sql' => $fixtureSql,
-                        'verify_sql' => null,
+                        'verify_sql' => $verifySql,
                         'expected_result_json' => json_encode([
                             'columns' => $run['columns'],
                             'rows' => $run['rows'],
@@ -197,7 +212,7 @@ class SqlQuestionGenerator
                 }
 
                 $verified[] = [
-                    'question_type' => 'query',
+                    'question_type' => $qType,
                     'topic' => $topic,
                     'difficulty' => $difficulty,
                     'prompt' => $prompt,
@@ -279,17 +294,30 @@ class SqlQuestionGenerator
         ];
     }
 
-    private static function buildLlmPrompt(string $text, int $count, int $semester, string $setTitle): string
-    {
+    private static function buildLlmPrompt(
+        string $text,
+        int $count,
+        int $semester,
+        string $setTitle,
+        array $excludePrompts = [],
+        int $variationSeed = 1
+    ): string {
         $context = substr($text, 0, self::MAX_PDF_CONTEXT_CHARS);
+        $avoidSection = '';
+        if (!empty($excludePrompts)) {
+            $lines = array_map(fn($p) => '- ' . substr(trim((string) $p), 0, 200), array_slice($excludePrompts, 0, 12));
+            $avoidSection = "\nREGENERATION REQUIREMENT (variation seed {$variationSeed}):\nDo NOT repeat or closely paraphrase any of these previously generated prompts. Produce genuinely new questions from the PDF:\n" . implode("\n", $lines) . "\n";
+        }
+
         return <<<PROMPT
 You are a database systems instructor creating SQL practice questions for Semester {$semester} ("{$setTitle}").
 Generate exactly {$count} SQL practice questions strictly grounded in the course PDF text below.
+{$avoidSection}
 Return ONLY a JSON object with a single top-level key "questions" containing an array of question objects.
 
 Each question object must match this schema:
-- "question_type": "query" (preferred for SQL query material) or "short_answer" (for conceptual theory)
-- "topic": short topic name from the PDF (e.g. "Joins", "GROUP BY", "Normalization")
+- "question_type": "query" (for SELECT/WITH), "dml" (for INSERT/UPDATE/DELETE), or "short_answer" (for conceptual theory)
+- "topic": short topic name from the PDF (e.g. "Joins", "GROUP BY", "INSERT & DEFAULT", "UPDATE", "DELETE")
 - "difficulty": "Easy" | "Medium" | "Hard"
 - "prompt": clear student-facing question statement
 - "source_excerpt": short verbatim snippet from the PDF that grounds this question (<= 240 chars)
@@ -302,9 +330,12 @@ Each question object must match this schema:
 For "query" questions (must use valid SQLite 3 syntax only!):
 - "schema_sql": CREATE TABLE statements
 - "reference_sql": single read-only SELECT or WITH query solving the prompt cleanly
-- "test_cases": array of at least 2 objects:
-  - Test 1: "is_hidden": false, "name": "Sample Dataset", "description": "Visible sample fixture", "fixture_sql": INSERT INTO statements, "weight": 1
-  - Test 2: "is_hidden": true, "name": "Hidden Edge Cases", "description": "Alternate dataset", "fixture_sql": different INSERT INTO statements testing edge cases/ties/NULLs, "weight": 2
+- "test_cases": array of at least 2 objects (1 visible sample with "is_hidden": false, weight 1; 1 hidden edge-case test with "is_hidden": true, weight 2), each with "name", "description", "fixture_sql", "weight", "is_hidden".
+
+For "dml" questions (SQLite 3 syntax only):
+- "schema_sql": CREATE TABLE statements
+- "reference_sql": INSERT, UPDATE, or DELETE statement(s)
+- "test_cases": array of at least 2 objects, each with "fixture_sql", "verify_sql" (a SELECT query verifying resulting rows), "weight", "is_hidden".
 
 For "short_answer" questions:
 - "rubric_keywords": array of 3-6 key terms/concepts grounded in the PDF expected in a strong answer.
@@ -316,16 +347,23 @@ PDF TEXT:
 PROMPT;
     }
 
-    private static function generateWithGemini(string $text, int $count, int $semester, string $setTitle, string $apiKey): array
-    {
+    private static function generateWithGemini(
+        string $text,
+        int $count,
+        int $semester,
+        string $setTitle,
+        string $apiKey,
+        array $excludePrompts = [],
+        int $variationSeed = 1
+    ): array {
         $model = getenv('GEMINI_MODEL') ?: 'gemini-2.5-flash';
         $url = 'https://generativelanguage.googleapis.com/v1beta/models/' . urlencode($model) . ':generateContent?key=' . urlencode($apiKey);
         $payload = [
             'contents' => [
-                ['parts' => [['text' => self::buildLlmPrompt($text, $count, $semester, $setTitle)]]]
+                ['parts' => [['text' => self::buildLlmPrompt($text, $count, $semester, $setTitle, $excludePrompts, $variationSeed)]]]
             ],
             'generationConfig' => [
-                'temperature' => 0.3,
+                'temperature' => empty($excludePrompts) ? 0.35 : 0.7,
                 'responseMimeType' => 'application/json',
             ]
         ];
@@ -340,16 +378,23 @@ PROMPT;
         return self::parseAndVerifyLlmJson($rawText, 'gemini');
     }
 
-    private static function generateWithOpenAI(string $text, int $count, int $semester, string $setTitle, string $apiKey): array
-    {
+    private static function generateWithOpenAI(
+        string $text,
+        int $count,
+        int $semester,
+        string $setTitle,
+        string $apiKey,
+        array $excludePrompts = [],
+        int $variationSeed = 1
+    ): array {
         $model = getenv('OPENAI_MODEL') ?: 'gpt-4o-mini';
         $payload = [
             'model' => $model,
-            'temperature' => 0.3,
+            'temperature' => empty($excludePrompts) ? 0.35 : 0.7,
             'response_format' => ['type' => 'json_object'],
             'messages' => [
                 ['role' => 'system', 'content' => 'Return valid JSON only matching the requested schema.'],
-                ['role' => 'user', 'content' => self::buildLlmPrompt($text, $count, $semester, $setTitle)],
+                ['role' => 'user', 'content' => self::buildLlmPrompt($text, $count, $semester, $setTitle, $excludePrompts, $variationSeed)],
             ]
         ];
 
@@ -420,24 +465,55 @@ PROMPT;
         return ['ok' => true, 'body' => (string) $body, 'error' => null];
     }
 
+    private static function normalizePrompt(string $prompt): string
+    {
+        return strtolower(trim(preg_replace('/\s+/', ' ', $prompt)));
+    }
+
+    /**
+     * Deterministic Fisher-Yates shuffle using a local LCG (avoids mutating global RNG state).
+     */
+    private static function seededShuffle(array $items, int $seed): array
+    {
+        $n = count($items);
+        if ($n <= 1) {
+            return $items;
+        }
+        $state = ($seed & 0x7FFFFFFF) ?: 1337;
+        for ($i = $n - 1; $i > 0; $i--) {
+            $state = (int) (($state * 1103515245 + 12345) & 0x7FFFFFFF);
+            $j = $state % ($i + 1);
+            $tmp = $items[$i];
+            $items[$i] = $items[$j];
+            $items[$j] = $tmp;
+        }
+        return $items;
+    }
+
     /**
      * Deterministic PDF-grounded generator used when no LLM API key is configured.
-     * Parses embedded CREATE TABLE schemas/INSERT fixtures first; also detects
-     * SQL/database concepts and builds sandbox-verified practice questions grounded
-     * in the PDF's actual excerpts.
+     * Collects ALL matching candidates (embedded schemas + CRUD/DML + SELECT queries
+     * + conceptual theory), prioritizes prompts NOT in $excludePrompts, and shuffles
+     * deterministically with $variationSeed so regeneration yields fresh questions.
      */
-    private static function generateGroundedHeuristic(string $text, int $count): array
-    {
+    private static function generateGroundedHeuristic(
+        string $text,
+        int $count,
+        array $excludePrompts = [],
+        int $variationSeed = 1
+    ): array {
         $candidates = [];
         $lower = strtolower($text);
 
         // 1. Check whether the PDF actually discusses SQL / databases
         $sqlSignals = [
-            'select', 'where', 'join', 'group by', 'having', 'order by', 'subquery',
-            'sql', 'database', 'table', 'primary key', 'foreign key', 'normaliz',
-            'schema', 'query', 'aggregate', 'count(', 'sum(', 'avg(', 'distinct',
-            'index', 'transaction', 'acid', 'insert into', 'create table', 'union',
-            'relational', 'rdbms', 'view', 'null'
+            'select', 'insert', 'update', 'delete', 'crud', 'join', 'group by',
+            'having', 'order by', 'subquery', 'sql', 'database', 'table',
+            'primary key', 'foreign key', 'normaliz', 'schema', 'query',
+            'aggregate', 'count(', 'sum(', 'avg(', 'distinct', 'index',
+            'transaction', 'acid', 'create table', 'alter table', 'default',
+            'check', 'constraint', 'union', 'relational', 'rdbms', 'view',
+            'null', 'truncate', 'drop table', 'varchar', 'oracle'
         ];
         $matchedSignals = 0;
         foreach ($sqlSignals as $sig) {
@@ -454,62 +530,94 @@ PROMPT;
             ];
         }
 
-        // 2. Try extracting embedded CREATE TABLE schemas directly from the PDF
+        $seenPrompts = [];
+        $pushCandidate = function (array $q) use (&$candidates, &$seenPrompts) {
+            $norm = self::normalizePrompt($q['prompt'] ?? '');
+            if ($norm === '' || isset($seenPrompts[$norm])) {
+                return;
+            }
+            $seenPrompts[$norm] = true;
+            $candidates[] = $q;
+        };
+
+        // 2. Try extracting embedded CREATE TABLE schemas (including Oracle syntax) directly from PDF
         $extractedTables = self::extractCreateTables($text);
         $extractedInserts = self::extractInsertStatements($text);
         if (!empty($extractedTables)) {
-            $candidates = array_merge($candidates, self::buildQuestionsFromExtractedSchema($extractedTables, $extractedInserts, $text));
+            foreach (self::buildQuestionsFromExtractedSchema($extractedTables, $extractedInserts, $text) as $q) {
+                $pushCandidate($q);
+            }
         }
 
-        // 3. Build concept-grounded query questions for SQL clauses mentioned in the PDF
-        $bank = self::conceptQuestionTemplates();
-        foreach ($bank as $tpl) {
-            if (count($candidates) >= $count + 2) {
-                break;
-            }
-            $excerpt = self::findMatchingExcerpt($text, $tpl['keywords']);
-            if ($excerpt === null) {
-                continue;
-            }
-            // Avoid duplicating exact same topic if schema questions already covered it
-            $alreadyHasPrompt = false;
-            foreach ($candidates as $existing) {
-                if (strtolower($existing['prompt']) === strtolower($tpl['prompt'])) {
-                    $alreadyHasPrompt = true;
-                    break;
-                }
-            }
-            if ($alreadyHasPrompt) {
-                continue;
-            }
-            $q = $tpl['question'];
-            $q['source_excerpt'] = $excerpt;
-            $candidates[] = $q;
-        }
-
-        // 4. Add conceptual short-answer questions if PDF mentions theory topics
-        $theoryBank = self::theoryQuestionTemplates();
-        foreach ($theoryBank as $tpl) {
-            if (count($candidates) >= $count + 2) {
-                break;
-            }
-            $excerpt = self::findMatchingExcerpt($text, $tpl['keywords']);
+        // 3. Collect ALL concept-grounded SQL/CRUD templates matched in the PDF
+        foreach (self::conceptQuestionTemplates($variationSeed) as $tpl) {
+            $excerpt = self::findMatchingExcerpt($text, $tpl['keywords'], !empty($tpl['strict_sql_match']));
             if ($excerpt === null) {
                 continue;
             }
             $q = $tpl['question'];
             $q['source_excerpt'] = $excerpt;
-            $candidates[] = $q;
+            $pushCandidate($q);
         }
 
-        // Limit to requested count while prioritizing verified query questions
-        $result = self::verifyCandidates($candidates, 'grounded_heuristic');
-        if (!$result['ok']) {
-            return $result;
+        // 4. Collect ALL matching conceptual short-answer templates
+        foreach (self::theoryQuestionTemplates() as $tpl) {
+            $excerpt = self::findMatchingExcerpt($text, $tpl['keywords'], false);
+            if ($excerpt === null) {
+                continue;
+            }
+            $q = $tpl['question'];
+            $q['source_excerpt'] = $excerpt;
+            $pushCandidate($q);
         }
 
-        $result['questions'] = array_slice($result['questions'], 0, $count);
-        return $result;
+        // 5. Verify EVERY candidate in SqlSandbox first before partitioning fresh vs excluded
+        $verified = self::verifyCandidates($candidates, 'grounded_heuristic');
+        if (!$verified['ok']) {
+            return $verified;
+        }
+
+        $excludedNorms = array_map([self::class, 'normalizePrompt'], $excludePrompts);
+        $fresh = [];
+        $previouslyShown = [];
+
+        foreach ($verified['questions'] as $q) {
+            if (in_array(self::normalizePrompt($q['prompt']), $excludedNorms, true)) {
+                $previouslyShown[] = $q;
+            } else {
+                $fresh[] = $q;
+            }
+        }
+
+        // Shuffle deterministically with $variationSeed and ALWAYS prefer fresh prompts first
+        $fresh = self::seededShuffle($fresh, $variationSeed);
+        $previouslyShown = self::seededShuffle($previouslyShown, $variationSeed + 97);
+
+        // Keep executable SQL questions ahead of pure theory when we have plenty of fresh ones,
+        // while still shuffling within each bucket so every regeneration feels genuinely varied.
+        $freshSql = array_values(array_filter($fresh, fn($q) => in_array($q['question_type'], ['query', 'dml', 'ddl'], true)));
+        $freshTheory = array_values(array_filter($fresh, fn($q) => !in_array($q['question_type'], ['query', 'dml', 'ddl'], true)));
+        $ordered = array_merge($freshSql, $freshTheory, $previouslyShown);
+
+        $verified['questions'] = array_slice($ordered, 0, $count);
+        return $verified;
+    }
+
+    /**
+     * Normalize common Oracle / MySQL column types to SQLite 3 compatible DDL.
+     */
+    private static function normalizeDdlForSqlite(string $body): string
+    {
+        $ddl = preg_replace('/\bVARCHAR2\s*\(\s*\d+\s*\)/i', 'TEXT', $body);
+        $ddl = preg_replace('/\bNVARCHAR2\s*\(\s*\d+\s*\)/i', 'TEXT', $ddl);
+        $ddl = preg_replace('/\bVARCHAR\s*\(\s*\d+\s*\)/i', 'TEXT', $ddl);
+        $ddl = preg_replace('/\bCHAR\s*\(\s*\d+\s*\)/i', 'TEXT', $ddl);
+        $ddl = preg_replace('/\bNUMBER\s*\(\s*\d+\s*,\s*\d+\s*\)/i', 'REAL', $ddl);
+        $ddl = preg_replace('/\bNUMBER\s*\(\s*\d+\s*\)/i', 'INTEGER', $ddl);
+        $ddl = preg_replace('/\bNUMBER\b/i', 'REAL', $ddl);
+        $ddl = preg_replace('/\bSYSDATE\b/i', "CURRENT_DATE", $ddl);
+        $ddl = preg_replace('/\bENABLE\b/i', '', $ddl);
+        return trim(preg_replace('/\s+/', ' ', $ddl));
     }
 
     /**
@@ -518,13 +626,14 @@ PROMPT;
     private static function extractCreateTables(string $text): array
     {
         $tables = [];
-        if (preg_match_all('/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;/is', $text, $matches, PREG_SET_ORDER)) {
+        if (preg_match_all('/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;]+?)\)\s*;?/is', $text, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
                 $name = $m[1];
-                $body = preg_replace('/\s+/', ' ', trim($m[2]));
-                $ddl = "CREATE TABLE {$name} ({$body});";
+                $rawBody = self::normalizeDdlForSqlite($m[2]);
+                // Trim trailing unbalanced parenthesis noise from line wraps
+                $ddl = "CREATE TABLE {$name} ({$rawBody});";
                 $cols = [];
-                foreach (explode(',', $body) as $part) {
+                foreach (explode(',', $rawBody) as $part) {
                     $part = trim($part);
                     if ($part === '') {
                         continue;
@@ -549,7 +658,8 @@ PROMPT;
         $inserts = [];
         if (preg_match_all('/INSERT\s+INTO\s+[A-Za-z_][A-Za-z0-9_]*[^;]*;/is', $text, $matches)) {
             foreach ($matches[0] as $ins) {
-                $inserts[] = preg_replace('/\s+/', ' ', trim($ins));
+                $clean = preg_replace('/\bSYSDATE\b/i', "CURRENT_DATE", $ins);
+                $inserts[] = preg_replace('/\s+/', ' ', trim($clean));
             }
         }
         return $inserts;
@@ -562,11 +672,9 @@ PROMPT;
         $baseFixture = implode("\n", $inserts);
 
         if ($baseFixture === '') {
-            // Cannot auto-verify arbitrary extracted schema cleanly without valid INSERT fixtures
             return [];
         }
 
-        // Verify the extracted schema + fixtures actually execute cleanly in SQLite
         $smoke = SqlSandbox::verifyAndComputeExpected($schemaSql, $baseFixture, 'SELECT 1;');
         if (!$smoke['ok']) {
             return [];
@@ -576,9 +684,8 @@ PROMPT;
         $tableName = $primary['name'];
         $cols = $primary['columns'];
         $colNames = array_column($cols, 'name');
-        $excerpt = self::findMatchingExcerpt($fullText, [$tableName, 'CREATE TABLE']) ?? substr($primary['ddl'], 0, 220);
+        $excerpt = self::findMatchingExcerpt($fullText, [$tableName, 'CREATE TABLE'], false) ?? substr($primary['ddl'], 0, 220);
 
-        // Q1: Count total rows (works on any non-empty extracted table)
         $questions[] = [
             'question_type' => 'query',
             'topic' => 'Aggregate Functions',
@@ -593,24 +700,11 @@ PROMPT;
             'order_sensitive' => 0,
             'strict_column_names' => 0,
             'test_cases' => [
-                [
-                    'name' => 'PDF Schema Sample',
-                    'description' => 'Fixtures extracted directly from the uploaded PDF.',
-                    'fixture_sql' => $baseFixture,
-                    'weight' => 1,
-                    'is_hidden' => 0,
-                ],
-                [
-                    'name' => 'Empty Table Check',
-                    'description' => 'Checks query behavior with zero rows.',
-                    'fixture_sql' => '-- No rows inserted',
-                    'weight' => 1,
-                    'is_hidden' => 1,
-                ]
+                ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted directly from the uploaded PDF.', 'fixture_sql' => $baseFixture, 'weight' => 1, 'is_hidden' => 0],
+                ['name' => 'Empty Table Check', 'description' => 'Checks query behavior with zero rows.', 'fixture_sql' => '-- No rows inserted', 'weight' => 1, 'is_hidden' => 1],
             ]
         ];
 
-        // Q2: Select first two columns ordered if >= 2 columns exist
         if (count($colNames) >= 2) {
             $c1 = $colNames[0];
             $c2 = $colNames[1];
@@ -628,18 +722,28 @@ PROMPT;
                 'order_sensitive' => 1,
                 'strict_column_names' => 0,
                 'test_cases' => [
-                    [
-                        'name' => 'PDF Schema Sample',
-                        'description' => 'Fixtures extracted directly from the uploaded PDF.',
-                        'fixture_sql' => $baseFixture,
-                        'weight' => 2,
-                        'is_hidden' => 0,
-                    ]
+                    ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted directly from the uploaded PDF.', 'fixture_sql' => $baseFixture, 'weight' => 2, 'is_hidden' => 0],
+                ]
+            ];
+            $questions[] = [
+                'question_type' => 'query',
+                'topic' => 'SELECT & ORDER BY',
+                'difficulty' => 'Easy',
+                'prompt' => "From the `{$tableName}` table, select `{$c1}` and `{$c2}`, ordered by `{$c1}` descending.",
+                'source_excerpt' => $excerpt,
+                'points' => 5,
+                'time_limit_seconds' => 180,
+                'grading_criteria' => 'Must return the two requested columns sorted descending by ' . $c1 . '.',
+                'schema_sql' => $schemaSql,
+                'reference_sql' => "SELECT {$c1}, {$c2} FROM {$tableName} ORDER BY {$c1} DESC;",
+                'order_sensitive' => 1,
+                'strict_column_names' => 0,
+                'test_cases' => [
+                    ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted directly from the uploaded PDF.', 'fixture_sql' => $baseFixture, 'weight' => 2, 'is_hidden' => 0],
                 ]
             ];
         }
 
-        // Q3: Distinct values on a text column if present
         $textCol = null;
         $numCol = null;
         foreach ($cols as $col) {
@@ -665,13 +769,7 @@ PROMPT;
                 'order_sensitive' => 1,
                 'strict_column_names' => 0,
                 'test_cases' => [
-                    [
-                        'name' => 'PDF Schema Sample',
-                        'description' => 'Fixtures extracted from PDF.',
-                        'fixture_sql' => $baseFixture,
-                        'weight' => 2,
-                        'is_hidden' => 0,
-                    ]
+                    ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted from PDF.', 'fixture_sql' => $baseFixture, 'weight' => 2, 'is_hidden' => 0],
                 ]
             ];
         }
@@ -690,13 +788,24 @@ PROMPT;
                 'order_sensitive' => 0,
                 'strict_column_names' => 0,
                 'test_cases' => [
-                    [
-                        'name' => 'PDF Schema Sample',
-                        'description' => 'Fixtures extracted from PDF.',
-                        'fixture_sql' => $baseFixture,
-                        'weight' => 2,
-                        'is_hidden' => 0,
-                    ]
+                    ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted from PDF.', 'fixture_sql' => $baseFixture, 'weight' => 2, 'is_hidden' => 0],
+                ]
+            ];
+            $questions[] = [
+                'question_type' => 'query',
+                'topic' => 'Aggregate Functions',
+                'difficulty' => 'Medium',
+                'prompt' => "For each `{$textCol}` in `{$tableName}`, compute the average of `{$numCol}`.",
+                'source_excerpt' => $excerpt,
+                'points' => 10,
+                'time_limit_seconds' => 300,
+                'grading_criteria' => 'Must group by ' . $textCol . ' and compute AVG(' . $numCol . ').',
+                'schema_sql' => $schemaSql,
+                'reference_sql' => "SELECT {$textCol}, AVG({$numCol}) AS avg_{$numCol} FROM {$tableName} GROUP BY {$textCol};",
+                'order_sensitive' => 0,
+                'strict_column_names' => 0,
+                'test_cases' => [
+                    ['name' => 'PDF Schema Sample', 'description' => 'Fixtures extracted from PDF.', 'fixture_sql' => $baseFixture, 'weight' => 2, 'is_hidden' => 0],
                 ]
             ];
         }
@@ -704,22 +813,55 @@ PROMPT;
         return $questions;
     }
 
-    private static function findMatchingExcerpt(string $text, array $keywords): ?string
+    /**
+     * Find the highest-scoring sentence/excerpt matching the given keywords.
+     * When $strictSqlMatch is true, rejects generic English prose matches like
+     * "Where status is (default)" unless SQL syntax context is present.
+     */
+    private static function findMatchingExcerpt(string $text, array $keywords, bool $strictSqlMatch = false): ?string
     {
         $sentences = preg_split('/(?<=[\.\!\?\n])\s+/', $text);
-        foreach ($keywords as $kw) {
-            $kwLower = strtolower($kw);
-            foreach ($sentences as $s) {
-                $clean = trim(preg_replace('/\s+/', ' ', $s));
-                if (strlen($clean) >= 15 && strpos(strtolower($clean), $kwLower) !== false) {
-                    return strlen($clean) > 240 ? substr($clean, 0, 237) . '...' : $clean;
+        $bestScore = 0;
+        $bestExcerpt = null;
+
+        foreach ($sentences as $s) {
+            $clean = trim(preg_replace('/\s+/', ' ', $s));
+            if (strlen($clean) < 12) {
+                continue;
+            }
+            $sLower = strtolower($clean);
+            $score = 0;
+            foreach ($keywords as $kw) {
+                $kwLower = strtolower($kw);
+                if ($kwLower === 'where' && $strictSqlMatch) {
+                    // Require actual SQL WHERE pattern (not prose like "Where status is (default)")
+                    if (
+                        preg_match('/\b(select|update|delete|from)\b.*\bwhere\b/i', $clean)
+                        || preg_match('/\bwhere\s+[a-z_][a-z0-9_]*\s*(=|!=|<>|>|<|>=|<=|\bin\b|\blike\b|\bbetween\b|\bis\s+(?:not\s+)?null\b)/i', $clean)
+                    ) {
+                        $score += 3;
+                    }
+                    continue;
+                }
+                if (strpos($sLower, $kwLower) !== false) {
+                    $score += strlen($kwLower) >= 6 ? 2 : 1;
                 }
             }
+            if ($score > $bestScore) {
+                $bestScore = $score;
+                $bestExcerpt = strlen($clean) > 240 ? substr($clean, 0, 237) . '...' : $clean;
+            }
         }
-        return null;
+
+        return $bestExcerpt;
     }
 
-    private static function conceptQuestionTemplates(): array
+    /**
+     * Rich pool of verified SQL query & CRUD (DML) templates.
+     * Uses $variationSeed to rotate threshold/ordering variants where applicable so
+     * repeat regenerations return genuinely different questions and expected outputs.
+     */
+    private static function conceptQuestionTemplates(int $variationSeed = 1): array
     {
         $empSchema = "CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL);\n"
             . "CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept_id INTEGER, salary REAL NOT NULL, manager_id INTEGER, hired_year INTEGER, FOREIGN KEY (dept_id) REFERENCES departments(id));";
@@ -729,26 +871,157 @@ PROMPT;
             . "INSERT INTO employees VALUES (10, 'Kabir', 10, 110000, NULL, 2018), (11, 'Sana', 10, 90000, 10, 2021), (12, 'Dev', 10, 88000, 10, 2022), (13, 'Ira', 20, 75000, NULL, 2020), (14, 'Tara', 30, 75000, NULL, 2024);";
 
         $orderSchema = "CREATE TABLE customers (id INTEGER PRIMARY KEY, name TEXT NOT NULL, city TEXT);\n"
-            . "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL, FOREIGN KEY (customer_id) REFERENCES customers(id));";
+            . "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL, amount REAL NOT NULL, status TEXT NOT NULL DEFAULT 'pending', FOREIGN KEY (customer_id) REFERENCES customers(id));";
         $orderFixture1 = "INSERT INTO customers VALUES (1, 'Ananya', 'Mumbai'), (2, 'Karan', 'Delhi'), (3, 'Priya', 'Pune');\n"
             . "INSERT INTO orders VALUES (1, 1, 250, 'paid'), (2, 1, 150, 'paid'), (3, 2, 300, 'cancelled'), (4, 2, 500, 'paid');";
         $orderFixture2 = "INSERT INTO customers VALUES (1, 'Zoya', 'Bengaluru'), (2, 'Arjun', 'Chennai'), (3, 'Diya', 'Kochi');\n"
             . "INSERT INTO orders VALUES (1, 1, 100, 'paid'), (2, 3, 400, 'paid'), (3, 3, 250, 'paid'), (4, 1, 90, 'pending');";
 
+        $productSchema = "CREATE TABLE products (id INTEGER PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, price REAL NOT NULL CHECK (price > 0), stock INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active');";
+        $productFixture1 = "INSERT INTO products VALUES (1, 'Keyboard', 'Peripherals', 1200, 25, 'active'), (2, 'Monitor', 'Displays', 15000, 8, 'active'), (3, 'Mouse', 'Peripherals', 600, 0, 'inactive'), (4, 'Laptop Stand', 'Accessories', 1800, 14, 'active');";
+        $productFixture2 = "INSERT INTO products VALUES (10, 'Webcam', 'Peripherals', 3200, 5, 'active'), (11, 'Cable', 'Accessories', 250, 40, 'active'), (12, 'Dock', 'Accessories', 5400, 0, 'inactive'), (13, 'Tablet', 'Displays', 22000, 3, 'active');";
+
+        $salThresholds = [65000, 70000, 75000, 80000];
+        $salCut = $salThresholds[$variationSeed % count($salThresholds)];
+        $topN = [2, 3][$variationSeed % 2];
+
         return [
+            // --- CRUD / DML Templates (for Oracle / Lab / INSERT / UPDATE / DELETE PDFs!) ---
+            [
+                'keywords' => ['insert', 'default', 'values', 'crud', 'create'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'INSERT & DEFAULT',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Insert a new product with id = 5, name = 'USB Hub', category = 'Accessories', price = 950, and stock = 12. Do NOT supply the `status` column so the table's DEFAULT value ('active') is used.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Inserts row 5 with the exact name, category, price, and stock, leaving `status` to default to 'active'.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "INSERT INTO products (id, name, category, price, stock) VALUES (5, 'USB Hub', 'Accessories', 950, 12);",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Verifies row 5 is inserted with default status.', 'fixture_sql' => $productFixture1, 'verify_sql' => 'SELECT id, name, category, price, stock, status FROM products ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Alternate Inventory', 'description' => 'Verifies insert works on another dataset.', 'fixture_sql' => $productFixture2, 'verify_sql' => 'SELECT id, name, category, price, stock, status FROM products ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['insert', 'default', 'order', 'status', 'crud'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'INSERT & DEFAULT',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Insert a new order with id = 5, customer_id = 3, and amount = 320 into `orders`. Omit `status` so its DEFAULT ('pending') is applied.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Must insert order 5 using the explicit column list so `status` receives its DEFAULT value ('pending').",
+                    'schema_sql' => $orderSchema,
+                    'reference_sql' => "INSERT INTO orders (id, customer_id, amount) VALUES (5, 3, 320);",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Orders', 'description' => 'Verifies default status on inserted order.', 'fixture_sql' => $orderFixture1, 'verify_sql' => 'SELECT id, customer_id, amount, status FROM orders ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Alternate Orders', 'description' => 'Verifies insert across datasets.', 'fixture_sql' => $orderFixture2, 'verify_sql' => 'SELECT id, customer_id, amount, status FROM orders ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['update', 'set', 'modify', 'crud', 'status'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'UPDATE Statement',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Update `products` to set `status` = 'out_of_stock' for every product whose `stock` equals 0.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Only zero-stock rows should change to 'out_of_stock'; all other rows remain unchanged.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "UPDATE products SET status = 'out_of_stock' WHERE stock = 0;",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Updates product 3 only.', 'fixture_sql' => $productFixture1, 'verify_sql' => 'SELECT id, name, stock, status FROM products ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Inventory', 'description' => 'Checks conditional WHERE filter on another dataset.', 'fixture_sql' => $productFixture2, 'verify_sql' => 'SELECT id, name, stock, status FROM products ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['update', 'set', 'increase', 'salary', 'amount', 'price'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'UPDATE with Calculation',
+                    'difficulty' => 'Medium',
+                    'prompt' => "Give a 10% price increase (`price * 1.10`) to all products in the 'Peripherals' category.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Must multiply price by 1.10 strictly for category = 'Peripherals' without altering other categories.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "UPDATE products SET price = price * 1.10 WHERE category = 'Peripherals';",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Raises Keyboard and Mouse prices by 10%.', 'fixture_sql' => $productFixture1, 'verify_sql' => 'SELECT id, name, price FROM products ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Inventory', 'description' => 'Verifies category filter and calculation.', 'fixture_sql' => $productFixture2, 'verify_sql' => 'SELECT id, name, price FROM products ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['delete', 'remove', 'crud', 'cancelled', 'inactive'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'DELETE Statement',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Delete all orders whose `status` is 'cancelled' from the `orders` table.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Removes only rows where status = 'cancelled'; paid and pending orders must remain untouched.",
+                    'schema_sql' => $orderSchema,
+                    'reference_sql' => "DELETE FROM orders WHERE status = 'cancelled';",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Orders', 'description' => 'Deletes order 3 (cancelled).', 'fixture_sql' => $orderFixture1, 'verify_sql' => 'SELECT id, customer_id, amount, status FROM orders ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'No Cancelled Orders', 'description' => 'Verifies no paid or pending rows are deleted.', 'fixture_sql' => $orderFixture2, 'verify_sql' => 'SELECT id, customer_id, amount, status FROM orders ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['delete', 'remove', 'stock', 'inactive', 'zero'],
+                'question' => [
+                    'question_type' => 'dml',
+                    'topic' => 'DELETE with Condition',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Delete all products that are both `'inactive'` and have `stock = 0`.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Must apply both conditions (`status = 'inactive' AND stock = 0`).",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "DELETE FROM products WHERE status = 'inactive' AND stock = 0;",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Removes inactive out-of-stock item.', 'fixture_sql' => $productFixture1, 'verify_sql' => 'SELECT id, name, status, stock FROM products ORDER BY id ASC;', 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Mixed Status Hidden Test', 'description' => 'Ensures active items with stock 0 are NOT deleted.', 'fixture_sql' => "INSERT INTO products VALUES (1, 'Cable', 'Acc', 100, 0, 'active'), (2, 'Old Mouse', 'Per', 200, 0, 'inactive'), (3, 'Stand', 'Acc', 500, 4, 'inactive');", 'verify_sql' => 'SELECT id, name, status, stock FROM products ORDER BY id ASC;', 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+
+            // --- SELECT / Read Query Templates ---
             [
                 'keywords' => ['where', 'filter', 'condition', 'comparison'],
-                'prompt' => 'Return the names and salaries of all employees earning more than 70000, ordered by salary descending and then name ascending.',
+                'strict_sql_match' => true,
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'WHERE & Filtering',
                     'difficulty' => 'Easy',
-                    'prompt' => 'Return the names and salaries of all employees earning more than 70000, ordered by salary descending and then name ascending.',
+                    'prompt' => "Return the names and salaries of all employees earning more than {$salCut}, ordered by salary descending and then name ascending.",
                     'points' => 5,
                     'time_limit_seconds' => 180,
-                    'grading_criteria' => 'Must filter strictly greater than 70000 and sort by salary DESC, name ASC. Column aliases are flexible.',
+                    'grading_criteria' => "Must filter strictly greater than {$salCut} and sort by salary DESC, name ASC. Column aliases are flexible.",
                     'schema_sql' => $empSchema,
-                    'reference_sql' => 'SELECT name, salary FROM employees WHERE salary > 70000 ORDER BY salary DESC, name ASC;',
+                    'reference_sql' => "SELECT name, salary FROM employees WHERE salary > {$salCut} ORDER BY salary DESC, name ASC;",
                     'order_sensitive' => 1,
                     'strict_column_names' => 0,
                     'test_cases' => [
@@ -758,8 +1031,87 @@ PROMPT;
                 ]
             ],
             [
+                'keywords' => ['default', 'status', 'select', 'active', 'products'],
+                'question' => [
+                    'question_type' => 'query',
+                    'topic' => 'Filtering & Projection',
+                    'difficulty' => 'Easy',
+                    'prompt' => "List the `name` and `price` of all `'active'` products with `stock > 0`, ordered by `price` ascending.",
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => "Must filter status = 'active' AND stock > 0, sorted by price ASC.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "SELECT name, price FROM products WHERE status = 'active' AND stock > 0 ORDER BY price ASC;",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Filters out inactive/zero-stock products.', 'fixture_sql' => $productFixture1, 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Inventory', 'description' => 'Verifies filtering and ordering.', 'fixture_sql' => $productFixture2, 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['order by', 'limit', 'top', 'highest', 'sort', 'select'],
+                'question' => [
+                    'question_type' => 'query',
+                    'topic' => 'ORDER BY & LIMIT',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Return the names and prices of the top {$topN} most expensive products, ordered from highest to lowest price.",
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => "Must order by price DESC and limit output to {$topN} rows.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "SELECT name, price FROM products ORDER BY price DESC LIMIT {$topN};",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Returns highest-priced items.', 'fixture_sql' => $productFixture1, 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Inventory', 'description' => 'Tests sorting & LIMIT on alternate data.', 'fixture_sql' => $productFixture2, 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['between', 'range', 'like', 'price', 'select', 'table'],
+                'question' => [
+                    'question_type' => 'query',
+                    'topic' => 'Range Filtering (BETWEEN)',
+                    'difficulty' => 'Easy',
+                    'prompt' => "Return the names and categories of all products priced between 500 and 5000 inclusive.",
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => "Must include both boundary values (500 <= price <= 5000). Row order is flexible.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => 'SELECT name, category FROM products WHERE price BETWEEN 500 AND 5000;',
+                    'order_sensitive' => 0,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Standard product prices.', 'fixture_sql' => $productFixture1, 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Boundary Hidden Test', 'description' => 'Tests inclusive boundaries 500 and 5000.', 'fixture_sql' => "INSERT INTO products VALUES (1, 'ExactLow', 'A', 500, 1, 'active'), (2, 'ExactHigh', 'B', 5000, 1, 'active'), (3, 'Below', 'A', 499, 1, 'active'), (4, 'Above', 'B', 5001, 1, 'active');", 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
+                'keywords' => ['case', 'conditional', 'label', 'classify', 'status', 'check'],
+                'question' => [
+                    'question_type' => 'query',
+                    'topic' => 'CASE Expressions',
+                    'difficulty' => 'Medium',
+                    'prompt' => "Return each product's `name` and a derived label (`'High'` if `price >= 5000`, otherwise `'Standard'`), ordered by `name` ascending.",
+                    'points' => 10,
+                    'time_limit_seconds' => 240,
+                    'grading_criteria' => "Must classify price >= 5000 as 'High' and below 5000 as 'Standard', sorted by name ASC.",
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => "SELECT name, CASE WHEN price >= 5000 THEN 'High' ELSE 'Standard' END AS tier FROM products ORDER BY name ASC;",
+                    'order_sensitive' => 1,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Monitor is High, others Standard.', 'fixture_sql' => $productFixture1, 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Boundary', 'description' => 'Verifies >= 5000 boundary.', 'fixture_sql' => $productFixture2, 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
                 'keywords' => ['inner join', 'left join', 'join', 'foreign key'],
-                'prompt' => 'List each employee name along with their department name. Include only employees belonging to a matching department.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'JOINS',
@@ -780,7 +1132,6 @@ PROMPT;
             ],
             [
                 'keywords' => ['left join', 'outer join', 'no orders', 'is null', 'null'],
-                'prompt' => 'Find the names of all customers who have never placed a paid order.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'LEFT JOIN / NULL Handling',
@@ -801,7 +1152,6 @@ PROMPT;
             ],
             [
                 'keywords' => ['group by', 'aggregate', 'sum(', 'count(', 'avg('],
-                'prompt' => 'For each department name, show the department name and total salary paid to its employees.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'GROUP BY & Aggregation',
@@ -821,13 +1171,32 @@ PROMPT;
                 ]
             ],
             [
+                'keywords' => ['group by', 'category', 'count', 'inventory', 'table'],
+                'question' => [
+                    'question_type' => 'query',
+                    'topic' => 'GROUP BY & COUNT',
+                    'difficulty' => 'Easy',
+                    'prompt' => 'Show each product `category` and the count of products in that category.',
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => 'Must group by category and count rows accurately. Row order and aliases are flexible.',
+                    'schema_sql' => $productSchema,
+                    'reference_sql' => 'SELECT category, COUNT(*) AS product_count FROM products GROUP BY category;',
+                    'order_sensitive' => 0,
+                    'strict_column_names' => 0,
+                    'test_cases' => [
+                        ['name' => 'Sample Inventory', 'description' => 'Three categories.', 'fixture_sql' => $productFixture1, 'weight' => 1, 'is_hidden' => 0],
+                        ['name' => 'Hidden Inventory', 'description' => 'Verifies counts across alternate inventory.', 'fixture_sql' => $productFixture2, 'weight' => 2, 'is_hidden' => 1],
+                    ]
+                ]
+            ],
+            [
                 'keywords' => ['having', 'group by', 'paid'],
-                'prompt' => 'Return customer names and their total paid order amount for customers whose total paid orders exceed 300.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'HAVING & Filtering Groups',
                     'difficulty' => 'Medium',
-                    'prompt' => "Return customer names and their total paid order amount for customers whose total paid orders exceed 300.",
+                    'prompt' => 'Return customer names and their total paid order amount for customers whose total paid orders exceed 300.',
                     'points' => 10,
                     'time_limit_seconds' => 300,
                     'grading_criteria' => "Must filter status = 'paid' before aggregation and apply HAVING SUM(amount) > 300 (strictly greater). Equivalent CTE/subquery solutions pass.",
@@ -843,7 +1212,6 @@ PROMPT;
             ],
             [
                 'keywords' => ['subquery', 'nested', 'average', 'avg('],
-                'prompt' => 'Find the names and salaries of employees who earn strictly above the average salary of all employees.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'Subqueries',
@@ -864,7 +1232,6 @@ PROMPT;
             ],
             [
                 'keywords' => ['distinct', 'unique', 'duplicate', 'order by'],
-                'prompt' => 'Return all distinct cities of customers who have placed at least one paid order, ordered alphabetically.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'DISTINCT & ORDER BY',
@@ -885,7 +1252,6 @@ PROMPT;
             ],
             [
                 'keywords' => ['self join', 'manager', 'hierarchy', 'correlated'],
-                'prompt' => 'Find the name of each employee who earns strictly more than their manager.',
                 'question' => [
                     'question_type' => 'query',
                     'topic' => 'Self Join',
@@ -910,6 +1276,58 @@ PROMPT;
     private static function theoryQuestionTemplates(): array
     {
         return [
+            [
+                'keywords' => ['default', 'check', 'not null', 'constraint'],
+                'question' => [
+                    'question_type' => 'short_answer',
+                    'topic' => 'SQL Constraints (DEFAULT & CHECK)',
+                    'difficulty' => 'Easy',
+                    'prompt' => 'Explain the difference between DEFAULT, NOT NULL, and CHECK constraints in SQL table definitions, including when a DEFAULT value is applied during an INSERT.',
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => 'Checks for omitting the column during INSERT to apply DEFAULT, disallowing NULLs, and validating conditions via CHECK.',
+                    'rubric_keywords' => ['default', 'null', 'check', 'insert'],
+                ]
+            ],
+            [
+                'keywords' => ['delete', 'truncate', 'drop', 'rollback'],
+                'question' => [
+                    'question_type' => 'short_answer',
+                    'topic' => 'DELETE vs TRUNCATE vs DROP',
+                    'difficulty' => 'Easy',
+                    'prompt' => 'Compare DELETE, TRUNCATE, and DROP in terms of row filtering, table structure retention, and DDL vs DML classification.',
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => 'Checks for DML vs DDL classification, WHERE clause support in DELETE, and structure removal in DROP.',
+                    'rubric_keywords' => ['dml', 'ddl', 'where', 'structure'],
+                ]
+            ],
+            [
+                'keywords' => ['where', 'having', 'group by'],
+                'question' => [
+                    'question_type' => 'short_answer',
+                    'topic' => 'WHERE vs HAVING',
+                    'difficulty' => 'Easy',
+                    'prompt' => 'Explain when to use WHERE versus HAVING in a SQL query containing GROUP BY.',
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => 'Checks that WHERE filters individual rows before grouping while HAVING filters aggregated groups after GROUP BY.',
+                    'rubric_keywords' => ['row', 'group', 'aggregate', 'before'],
+                ]
+            ],
+            [
+                'keywords' => ['inner join', 'left join', 'outer join', 'join'],
+                'question' => [
+                    'question_type' => 'short_answer',
+                    'topic' => 'INNER JOIN vs LEFT JOIN',
+                    'difficulty' => 'Easy',
+                    'prompt' => 'Compare INNER JOIN and LEFT JOIN and explain how unmatched rows are represented in the result set.',
+                    'points' => 5,
+                    'time_limit_seconds' => 180,
+                    'grading_criteria' => 'Checks for matching-only rows in INNER JOIN and unmatched left rows filled with NULL in LEFT JOIN.',
+                    'rubric_keywords' => ['matching', 'unmatched', 'null', 'left'],
+                ]
+            ],
             [
                 'keywords' => ['normaliz', '1nf', '2nf', '3nf', 'bcnf'],
                 'question' => [

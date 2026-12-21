@@ -511,7 +511,7 @@ export default function TakeSqlPractice() {
 
   const handleRunSample = async () => {
     const q = questions[currentIndex];
-    if (!q || !attempt || q.question_type !== 'query') return;
+    if (!q || !attempt || !['query', 'dml', 'ddl'].includes(q.question_type)) return;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
 
     setRunningSample(true);
@@ -839,7 +839,7 @@ export default function TakeSqlPractice() {
         </CardHeader>
 
         <CardContent className="p-0">
-          {currentQuestion.question_type === 'query' ? (
+          {['query', 'dml', 'ddl'].includes(currentQuestion.question_type) ? (
             <div className="grid grid-cols-1 lg:grid-cols-12 min-h-[520px]">
               {/* Left panel: Problem + Schema + Output */}
               <div className="lg:col-span-5 border-b lg:border-b-0 lg:border-r flex flex-col bg-muted/10">
@@ -999,7 +999,11 @@ export default function TakeSqlPractice() {
               {/* Right panel: Monaco SQL editor */}
               <div className="lg:col-span-7 flex flex-col">
                 <div className="flex items-center justify-between px-3 py-2 border-b bg-background">
-                  <span className="text-xs font-mono text-muted-foreground">SQL Editor (SQLite 3 read-only sandbox)</span>
+                  <span className="text-xs font-mono text-muted-foreground">
+                    {['dml', 'ddl'].includes(currentQuestion.question_type)
+                      ? 'SQL Editor (Isolated SQLite 3 sandbox)'
+                      : 'SQL Editor (SQLite 3 read-only sandbox)'}
+                  </span>
                   <div className="flex gap-2">
                     <Button
                       variant="outline"
