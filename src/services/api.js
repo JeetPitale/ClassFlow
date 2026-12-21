@@ -153,4 +153,29 @@ export const codingPracticeAPI = {
     runSample: (id, data) => api.post(`/coding-questions/${id}/run-sample`, data),
 };
 
+// SQL Practice APIs
+export const sqlPracticeAPI = {
+    getSets: () => api.get('/sql-practice/sets'),
+    getSet: (id) => api.get(`/sql-practice/sets/${id}`),
+    generateFromPdf: (formData) => api.post('/sql-practice/sets/generate', formData),
+    updateSet: (id, data) => api.put(`/sql-practice/sets/${id}`, data),
+    deleteSet: (id) => api.delete(`/sql-practice/sets/${id}`),
+    downloadPdf: (id) => api.get(`/sql-practice/sets/${id}/pdf`, { responseType: 'blob' }),
+    regenerateSet: (id, data = {}) => api.post(`/sql-practice/sets/${id}/regenerate`, data),
+    publishSet: (id) => api.post(`/sql-practice/sets/${id}/publish`),
+    addQuestion: (setId, data) => api.post(`/sql-practice/sets/${setId}/questions`, data),
+    updateQuestion: (setId, questionId, data) => api.put(`/sql-practice/sets/${setId}/questions/${questionId}`, data),
+    deleteQuestion: (setId, questionId) => api.delete(`/sql-practice/sets/${setId}/questions/${questionId}`),
+    regenerateQuestion: (setId, questionId) => api.post(`/sql-practice/sets/${setId}/questions/${questionId}/regenerate`),
+    getSetAttempts: (setId) => api.get(`/sql-practice/sets/${setId}/attempts`),
+    startOrResumeAttempt: (setId) => api.post(`/sql-practice/sets/${setId}/attempt/start`),
+    openQuestion: (attemptId, questionId) => api.post(`/sql-practice/attempts/${attemptId}/question/${questionId}/open`),
+    saveQuestionAnswer: (attemptId, questionId, data) => api.post(`/sql-practice/attempts/${attemptId}/question/${questionId}/save`, data),
+    runQuestionSample: (attemptId, questionId, data) => api.post(`/sql-practice/attempts/${attemptId}/question/${questionId}/run`, data),
+    submitQuestion: (attemptId, questionId, data) => api.post(`/sql-practice/attempts/${attemptId}/question/${questionId}/submit`, data),
+    submitAttempt: (attemptId, data) => api.post(`/sql-practice/attempts/${attemptId}/submit`, data),
+    getAttemptResults: (attemptId) => api.get(`/sql-practice/attempts/${attemptId}/results`),
+    getMyAttempts: () => api.get('/sql-practice/my-attempts'),
+};
+
 export default api;

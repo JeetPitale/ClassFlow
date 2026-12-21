@@ -34,6 +34,7 @@ import TeacherFeedback from "./pages/teacher/TeacherFeedback";
 import TeacherSchedule from "./pages/teacher/TeacherSchedule";
 import TeacherSyllabus from "./pages/teacher/TeacherSyllabus";
 import TeacherCodingPractice from "./pages/teacher/TeacherCodingPractice";
+import TeacherSqlPractice from "./pages/teacher/TeacherSqlPractice";
 
 // Student Pages
 import StudentDashboard from "./pages/student/StudentDashboard";
@@ -48,6 +49,8 @@ import StudentPerformance from "./pages/student/StudentPerformance";
 import StudentCodingPractice from "./pages/student/StudentCodingPractice";
 import StudentQuizzes from "./pages/student/StudentQuizzes";
 import TakeQuiz from "./pages/student/TakeQuiz";
+import StudentSqlPractice from "./pages/student/StudentSqlPractice";
+import TakeSqlPractice from "./pages/student/TakeSqlPractice";
 
 const queryClient = new QueryClient();
 
@@ -86,6 +89,7 @@ const App = () =>
               <Route path="schedule" element={<TeacherSchedule />} />
               <Route path="syllabus" element={<TeacherSyllabus />} />
               <Route path="coding-practice" element={<TeacherCodingPractice />} />
+              <Route path="sql-practice" element={<TeacherSqlPractice />} />
               <Route path="profile" element={<ViewOnlyProfile />} />
             </Route>
 
@@ -102,6 +106,8 @@ const App = () =>
               <Route path="schedule" element={<StudentSchedule />} />
               <Route path="startup" element={<StudentStartup />} />
               <Route path="coding-practice" element={<StudentCodingPractice />} />
+              <Route path="sql-practice" element={<StudentSqlPractice />} />
+              <Route path="sql-practice/:setId" element={<TakeSqlPractice />} />
               {/* <Route path="performance" element={<StudentPerformance />} /> */}
               <Route path="profile" element={<ViewOnlyProfile />} />
             </Route>

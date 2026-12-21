@@ -71,6 +71,7 @@ require_once __DIR__ . '/controllers/DashboardController.php';
 require_once __DIR__ . '/controllers/SyllabusController.php';
 require_once __DIR__ . '/controllers/ProfileController.php';
 require_once __DIR__ . '/controllers/CodingPracticeController.php';
+require_once __DIR__ . '/controllers/SqlPracticeController.php';
 require_once __DIR__ . '/utils/Response.php';
 
 require_once __DIR__ . '/utils/FileStorage.php';
@@ -300,6 +301,50 @@ elseif ($method === 'POST' && preg_match('/^\/api\/coding-questions\/(\d+)\/subm
     CodingPracticeController::submit($m[1]);
 elseif ($method === 'POST' && preg_match('/^\/api\/coding-questions\/(\d+)\/run-sample$/', $uri, $m))
     CodingPracticeController::runSample($m[1]);
+
+// SQL Practice
+elseif ($method === 'GET' && $uri === '/api/sql-practice/sets')
+    SqlPracticeController::index();
+elseif ($method === 'POST' && $uri === '/api/sql-practice/sets/generate')
+    SqlPracticeController::generateFromPdf();
+elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)$/', $uri, $m))
+    SqlPracticeController::show($m[1]);
+elseif ($method === 'PUT' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)$/', $uri, $m))
+    SqlPracticeController::updateSet($m[1]);
+elseif ($method === 'DELETE' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)$/', $uri, $m))
+    SqlPracticeController::deleteSet($m[1]);
+elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/pdf$/', $uri, $m))
+    SqlPracticeController::downloadPdf($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/regenerate$/', $uri, $m))
+    SqlPracticeController::regenerateSet($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/publish$/', $uri, $m))
+    SqlPracticeController::publishSet($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/questions$/', $uri, $m))
+    SqlPracticeController::addQuestion($m[1]);
+elseif ($method === 'PUT' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/questions\/(\d+)$/', $uri, $m))
+    SqlPracticeController::updateQuestion($m[1], $m[2]);
+elseif ($method === 'DELETE' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/questions\/(\d+)$/', $uri, $m))
+    SqlPracticeController::deleteQuestion($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/questions\/(\d+)\/regenerate$/', $uri, $m))
+    SqlPracticeController::regenerateQuestion($m[1], $m[2]);
+elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/attempts$/', $uri, $m))
+    SqlPracticeController::setAttempts($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/sets\/(\d+)\/attempt\/start$/', $uri, $m))
+    SqlPracticeController::startOrResumeAttempt($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/question\/(\d+)\/open$/', $uri, $m))
+    SqlPracticeController::openQuestion($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/question\/(\d+)\/save$/', $uri, $m))
+    SqlPracticeController::saveQuestionAnswer($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/question\/(\d+)\/run$/', $uri, $m))
+    SqlPracticeController::runQuestionSample($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/question\/(\d+)\/submit$/', $uri, $m))
+    SqlPracticeController::submitQuestion($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/submit$/', $uri, $m))
+    SqlPracticeController::submitAttempt($m[1]);
+elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\/results$/', $uri, $m))
+    SqlPracticeController::getAttemptResults($m[1]);
+elseif ($method === 'GET' && $uri === '/api/sql-practice/my-attempts')
+    SqlPracticeController::myAttempts();
 
 // Profile
 elseif ($method === 'PUT' && $uri === '/api/profile/update')

@@ -19,7 +19,8 @@ import {
   User,
   Rocket,
   X,
-  Code
+  Code,
+  Database
 } from
   'lucide-react';
 
@@ -50,6 +51,7 @@ const teacherNavItems = [
   { to: '/teacher/schedule', icon: Calendar, label: 'Schedule' },
   { to: '/teacher/syllabus', icon: Award, label: 'Syllabus Tracking' },
   { to: '/teacher/coding-practice', icon: Code, label: 'Coding Practice' },
+  { to: '/teacher/sql-practice', icon: Database, label: 'SQL Practice' },
   { to: '/teacher/profile', icon: User, label: 'Profile' }];
 
 
@@ -64,6 +66,7 @@ const studentNavItems = [
   { to: '/student/schedule', icon: Calendar, label: 'Schedule' },
   { to: '/student/startup', icon: Rocket, label: 'My Startup' },
   { to: '/student/coding-practice', icon: Code, label: 'Coding Practice' },
+  { to: '/student/sql-practice', icon: Database, label: 'SQL Practice' },
   { to: '/student/performance', icon: BarChart3, label: 'Performance' },
   { to: '/student/profile', icon: User, label: 'Profile' }];
 
