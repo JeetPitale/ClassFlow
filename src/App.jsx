@@ -23,6 +23,7 @@ import AdminSchedules from "./pages/admin/AdminSchedules";
 import AdminStartups from "./pages/admin/AdminStartups";
 import AdminProfile from "./pages/admin/AdminProfile";
 import AdminSyllabusTracking from "./pages/admin/AdminSyllabusTracking";
+import AdminQuizzes from "./pages/admin/AdminQuizzes";
 
 // Teacher Pages
 import TeacherDashboard from "./pages/teacher/TeacherDashboard";
@@ -76,6 +77,7 @@ const App = () =>
               <Route path="schedules" element={<AdminSchedules />} />
               <Route path="startups" element={<AdminStartups />} />
               <Route path="syllabus-tracking" element={<AdminSyllabusTracking />} />
+              <Route path="quizzes" element={<AdminQuizzes />} />
               <Route path="profile" element={<AdminProfile />} />
             </Route>
 
@@ -103,6 +105,7 @@ const App = () =>
               <Route path="assignments" element={<StudentAssignments />} />
               <Route path="quizzes" element={<StudentQuizzes />} />
               <Route path="quiz/:quizId" element={<TakeQuiz />} />
+              <Route path="quiz/:quizId/guidelines" element={<TakeQuiz />} />
               <Route path="schedule" element={<StudentSchedule />} />
               <Route path="startup" element={<StudentStartup />} />
               <Route path="coding-practice" element={<StudentCodingPractice />} />

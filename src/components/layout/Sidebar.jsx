@@ -39,6 +39,7 @@ const adminNavItems = [
   { to: '/admin/schedules', icon: Calendar, label: 'Schedules' },
   { to: '/admin/startups', icon: Lightbulb, label: 'Startup Ideas' },
   { to: '/admin/syllabus-tracking', icon: Award, label: 'Syllabus Tracking' },
+  { to: '/admin/quizzes', icon: BookOpen, label: 'Exam & Quizzes' },
   { to: '/admin/profile', icon: User, label: 'Profile' }];
 
 

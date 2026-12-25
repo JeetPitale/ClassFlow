@@ -82,11 +82,29 @@ export default function StudentMarks() {
         title: submission.quiz_title,
         marks: submission.score,
         maxMarks: submission.max_marks,
-        questions: questions.map((q, i) => ({
-          ...q,
-          studentAnswer: answers[i] !== undefined ? parseInt(answers[i]) : null,
-          correctAnswer: parseInt(q.correctAnswer)
-        }))
+        questions: questions.map((q, i) => {
+          const rawAns =
+            answers[`q_${q.id}`] !== undefined
+              ? answers[`q_${q.id}`]
+              : answers[String(q.id)] !== undefined
+                ? answers[String(q.id)]
+                : answers[i];
+          const isText = q.question_type === 'fill_in_blank' || q.question_type === 'short_answer';
+          const parsedStudent =
+            rawAns === undefined || rawAns === null || rawAns === ''
+              ? null
+              : isText
+                ? String(rawAns)
+                : Number.isNaN(parseInt(rawAns, 10))
+                  ? rawAns
+                  : parseInt(rawAns, 10);
+          return {
+            ...q,
+            options: Array.isArray(q.options) ? q.options : [],
+            studentAnswer: parsedStudent,
+            correctAnswer: isText ? q.correctAnswer : parseInt(q.correctAnswer, 10),
+          };
+        })
       };
       setSelectedQuiz(reviewQuiz);
       setReviewDialogOpen(true);
@@ -303,24 +321,45 @@ export default function StudentMarks() {
                           Q{index + 1}. {q.question}
                         </p>
                         <div className="space-y-2">
-                          {q.options.map((option, optIndex) =>
-                            <div
-                              key={optIndex}
-                              className={cn(
-                                'px-3 py-2 rounded text-sm',
-                                optIndex === q.correctAnswer && 'bg-success/20 text-success font-medium',
-                                optIndex === q.studentAnswer && optIndex !== q.correctAnswer && 'bg-destructive/20 text-destructive font-medium',
-                                optIndex !== q.correctAnswer && optIndex !== q.studentAnswer && 'bg-muted/50 text-muted-foreground'
-                              )}>
+                          {(q.question_type === 'fill_in_blank' || q.question_type === 'short_answer' || !Array.isArray(q.options) || q.options.length === 0) ? (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+                              <div className="px-3 py-2 rounded bg-muted/50">
+                                <span className="text-xs font-medium text-muted-foreground block">Your Answer</span>
+                                <span className={cn('font-medium', q.studentAnswer === q.correctAnswer ? 'text-success' : 'text-destructive')}>
+                                  {q.studentAnswer ?? 'Not answered'}
+                                </span>
+                              </div>
+                              <div className="px-3 py-2 rounded bg-success/20 text-success font-medium">
+                                <span className="text-xs block opacity-80">Correct Answer</span>
+                                <span>{q.correctAnswer}</span>
+                              </div>
+                            </div>
+                          ) : (
+                            q.options.map((option, optIndex) =>
+                              <div
+                                key={optIndex}
+                                className={cn(
+                                  'px-3 py-2 rounded text-sm',
+                                  optIndex === q.correctAnswer && 'bg-success/20 text-success font-medium',
+                                  optIndex === q.studentAnswer && optIndex !== q.correctAnswer && 'bg-destructive/20 text-destructive font-medium',
+                                  optIndex !== q.correctAnswer && optIndex !== q.studentAnswer && 'bg-muted/50 text-muted-foreground'
+                                )}>
 
-                              <span className="mr-2">{String.fromCharCode(65 + optIndex)}.</span>
-                              {option}
-                              {optIndex === q.correctAnswer &&
-                                <span className="ml-2 text-xs">(Correct Answer)</span>
-                              }
-                              {optIndex === q.studentAnswer && optIndex !== q.correctAnswer &&
-                                <span className="ml-2 text-xs">(Your Answer)</span>
-                              }
+                                <span className="mr-2">{String.fromCharCode(65 + optIndex)}.</span>
+                                {option}
+                                {optIndex === q.correctAnswer &&
+                                  <span className="ml-2 text-xs">(Correct Answer)</span>
+                                }
+                                {optIndex === q.studentAnswer && optIndex !== q.correctAnswer &&
+                                  <span className="ml-2 text-xs">(Your Answer)</span>
+                                }
+                              </div>
+                            )
+                          )}
+                          {q.explanation && (
+                            <div className="px-3 py-2 rounded bg-muted/40 text-xs text-muted-foreground">
+                              <span className="font-semibold text-foreground">Explanation: </span>
+                              {q.explanation}
                             </div>
                           )}
                         </div>

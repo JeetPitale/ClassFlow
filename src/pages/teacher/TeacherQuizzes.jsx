@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Dialog,
@@ -65,8 +66,14 @@ export default function TeacherQuizzes() {
   const [quizFormData, setQuizFormData] = useState({
     title: '',
     description: '',
+    subject: 'General',
+    difficulty: 'Mixed',
     duration: 30,
     maxMarks: 25,
+    negativeMarking: 0,
+    randomizeQuestions: false,
+    randomizeOptions: false,
+    requireGuidelines: true,
     semester: '1',
     scheduledDate: '',
     scheduledTime: ''
@@ -80,7 +87,21 @@ export default function TeacherQuizzes() {
   });
 
   const resetQuizForm = () => {
-    setQuizFormData({ title: '', description: '', duration: 30, maxMarks: 25, semester: '1', scheduledDate: '', scheduledTime: '' });
+    setQuizFormData({
+      title: '',
+      description: '',
+      subject: 'General',
+      difficulty: 'Mixed',
+      duration: 30,
+      maxMarks: 25,
+      negativeMarking: 0,
+      randomizeQuestions: false,
+      randomizeOptions: false,
+      requireGuidelines: true,
+      semester: '1',
+      scheduledDate: '',
+      scheduledTime: ''
+    });
     setEditingQuiz(null);
   };
 
@@ -104,9 +125,15 @@ export default function TeacherQuizzes() {
     setQuizFormData({
       title: quiz.title || '',
       description: quiz.description || '',
+      subject: quiz.subject || 'General',
+      difficulty: quiz.difficulty || 'Mixed',
       duration: quiz.duration || 30,
       maxMarks: quiz.maxMarks || 25,
-      semester: quiz.semester ? quiz.semester.toString() : '1',
+      negativeMarking: quiz.negative_marking !== undefined ? Number(quiz.negative_marking) : 0,
+      randomizeQuestions: Boolean(Number(quiz.randomize_questions)),
+      randomizeOptions: Boolean(Number(quiz.randomize_options)),
+      requireGuidelines: quiz.require_guidelines === undefined ? true : Boolean(Number(quiz.require_guidelines)),
+      semester: quiz.semester !== undefined && quiz.semester !== null ? quiz.semester.toString() : '1',
       ...scheduledFields
     });
     setIsQuizDialogOpen(true);
@@ -153,7 +180,7 @@ export default function TeacherQuizzes() {
           ...q,
           duration: q.duration_minutes || 0,
           maxMarks: q.total_marks || 0,
-          semester: q.semester || '1',
+          semester: q.semester !== undefined && q.semester !== null ? q.semester : '1',
           createdAt: q.created_at // Map backend created_at to frontend createdAt
         }));
         setQuizzes(mappedQuizzes);
@@ -231,8 +258,14 @@ export default function TeacherQuizzes() {
       const payload = {
         title: quizFormData.title,
         description: quizFormData.description,
+        subject: quizFormData.subject || 'General',
+        difficulty: quizFormData.difficulty || 'Mixed',
         duration: quizFormData.duration,
         maxMarks: quizFormData.maxMarks,
+        negativeMarking: quizFormData.negativeMarking || 0,
+        randomizeQuestions: Boolean(quizFormData.randomizeQuestions),
+        randomizeOptions: Boolean(quizFormData.randomizeOptions),
+        requireGuidelines: Boolean(quizFormData.requireGuidelines),
         semester: quizFormData.semester,
         scheduledAt: finalScheduledAt
       };
@@ -762,11 +795,15 @@ export default function TeacherQuizzes() {
                       <BookOpen className="w-5 h-5 text-info" />
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="flex justify-between items-start">
+                      <div className="flex justify-between items-start gap-2">
                         <h4 className="font-medium text-foreground truncate max-w-[70%]">{quiz.title}</h4>
-                        <Badge variant="outline" className="text-xs">
-                          Sem {quiz.semester}
+                        <Badge variant="outline" className="text-xs shrink-0">
+                          {Number(quiz.semester) === 0 ? 'All Semesters' : `Sem ${quiz.semester}`}
                         </Badge>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 mt-1">
+                        {quiz.subject && <Badge variant="secondary" className="text-[11px]">{quiz.subject}</Badge>}
+                        {quiz.difficulty && <Badge variant="outline" className="text-[11px]">{quiz.difficulty}</Badge>}
                       </div>
                       <p className="text-sm text-muted-foreground line-clamp-2 mt-1">
                         {quiz.description}
@@ -938,6 +975,32 @@ export default function TeacherQuizzes() {
                 rows={2} />
 
             </div>
+            <div className="flex flex-col gap-4 sm:grid sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label htmlFor="subject">Subject</Label>
+                <Input
+                  id="subject"
+                  value={quizFormData.subject}
+                  onChange={(e) => setQuizFormData({ ...quizFormData, subject: e.target.value })}
+                  placeholder="e.g., Computer Science" />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="difficulty">Difficulty Level</Label>
+                <Select
+                  value={quizFormData.difficulty}
+                  onValueChange={(value) => setQuizFormData({ ...quizFormData, difficulty: value })}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select Difficulty" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {['Easy', 'Moderate', 'Easy to Moderate', 'Mixed', 'Hard'].map((diff) => (
+                      <SelectItem key={diff} value={diff}>{diff}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
             <div className="space-y-2">
               <Label htmlFor="semester">Target Semester *</Label>
               <Select
@@ -948,13 +1011,14 @@ export default function TeacherQuizzes() {
                   <SelectValue placeholder="Select Semester" />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="0">All Semesters (Global)</SelectItem>
                   {[1, 2, 3, 4, 5, 6, 7, 8].map((sem) => (
                     <SelectItem key={sem} value={sem.toString()}>Semester {sem}</SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex flex-col gap-4 sm:grid sm:grid-cols-2">
+            <div className="flex flex-col gap-4 sm:grid sm:grid-cols-3">
               <div className="space-y-2">
                 <Label htmlFor="duration">Duration (mins)</Label>
                 <Input
@@ -972,6 +1036,39 @@ export default function TeacherQuizzes() {
                   min="1"
                   value={quizFormData.maxMarks}
                   onChange={(e) => setQuizFormData({ ...quizFormData, maxMarks: parseInt(e.target.value) })} />
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="negativeMarking">Negative Mark</Label>
+                <Input
+                  id="negativeMarking"
+                  type="number"
+                  step="0.25"
+                  min="0"
+                  value={quizFormData.negativeMarking}
+                  onChange={(e) => setQuizFormData({ ...quizFormData, negativeMarking: parseFloat(e.target.value) || 0 })} />
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div className="flex items-center justify-between rounded-lg border p-2.5">
+                <Label className="text-xs">Guidelines Page</Label>
+                <Switch
+                  checked={Boolean(quizFormData.requireGuidelines)}
+                  onCheckedChange={(v) => setQuizFormData({ ...quizFormData, requireGuidelines: v })}
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-lg border p-2.5">
+                <Label className="text-xs">Shuffle Questions</Label>
+                <Switch
+                  checked={Boolean(quizFormData.randomizeQuestions)}
+                  onCheckedChange={(v) => setQuizFormData({ ...quizFormData, randomizeQuestions: v })}
+                />
+              </div>
+              <div className="flex items-center justify-between rounded-lg border p-2.5">
+                <Label className="text-xs">Shuffle Options</Label>
+                <Switch
+                  checked={Boolean(quizFormData.randomizeOptions)}
+                  onCheckedChange={(v) => setQuizFormData({ ...quizFormData, randomizeOptions: v })}
+                />
               </div>
             </div>
             <div className="flex flex-col gap-4 sm:grid sm:grid-cols-2">

@@ -93,9 +93,17 @@ export const quizAPI = {
     getBySemester: (semester) => api.get(`/quizzes?semester=${semester}`),
     getById: (id) => api.get(`/quizzes/${id}`),
     create: (data) => api.post('/quizzes', data),
+    update: (id, data) => api.put(`/quizzes/${id}`, data),
     delete: (id) => api.delete(`/quizzes/${id}`),
     getQuestions: (id) => api.get(`/quizzes/${id}/questions`),
+    addQuestion: (id, data) => api.post(`/quizzes/${id}/questions`, data),
+    updateQuestion: (id, qid, data) => api.put(`/quizzes/${id}/questions/${qid}`, data),
+    deleteQuestion: (id, qid) => api.delete(`/quizzes/${id}/questions/${qid}`),
+    getGuidelines: (id) => api.get(`/quizzes/${id}/guidelines`),
+    startAttempt: (id, data) => api.post(`/quizzes/${id}/start`, data),
+    saveDraft: (id, data) => api.post(`/quizzes/${id}/save`, data),
     submitAttempt: (id, data) => api.post(`/quizzes/${id}/attempt`, data),
+    getResult: (id) => api.get(`/quizzes/${id}/result`),
     getMyAttempts: () => api.get('/student/quiz-attempts'),
 };
 

@@ -198,6 +198,14 @@ elseif ($method === 'DELETE' && preg_match('/^\/api\/quizzes\/(\d+)\/questions\/
     QuizController::deleteQuestion($m[1], $m[2]);
 elseif ($method === 'PUT' && preg_match('/^\/api\/quizzes\/(\d+)\/questions\/(\d+)$/', $uri, $m))
     QuizController::updateQuestion($m[1], $m[2]);
+elseif ($method === 'GET' && preg_match('/^\/api\/quizzes\/(\d+)\/guidelines$/', $uri, $m))
+    QuizController::guidelines($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/quizzes\/(\d+)\/start$/', $uri, $m))
+    QuizController::start($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/quizzes\/(\d+)\/save$/', $uri, $m))
+    QuizController::saveDraft($m[1]);
+elseif ($method === 'GET' && preg_match('/^\/api\/quizzes\/(\d+)\/result$/', $uri, $m))
+    QuizController::result($m[1]);
 elseif ($method === 'POST' && preg_match('/^\/api\/quizzes\/(\d+)\/attempt$/', $uri, $m))
     QuizController::submitAttempt($m[1]);
 elseif ($method === 'GET' && $uri === '/api/student/quiz-attempts')

@@ -41,6 +41,7 @@ import {
 import { sqlPracticeAPI } from '@/services/api';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
+import ExamGuidelines from '@/components/exam/ExamGuidelines';
 
 function formatTime(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -109,6 +110,8 @@ export default function TakeSqlPractice() {
   const { theme } = useTheme();
 
   const [isLoading, setIsLoading] = useState(true);
+  const [guidelinesSet, setGuidelinesSet] = useState(null);
+  const [isStartingExam, setIsStartingExam] = useState(false);
   const [accessError, setAccessError] = useState('');
   const [practiceSet, setPracticeSet] = useState(null);
   const [attempt, setAttempt] = useState(null);
@@ -153,9 +156,9 @@ export default function TakeSqlPractice() {
     isSubmittingAttemptRef.current = isSubmittingAttempt;
   }, [isSubmittingAttempt]);
 
-  // Initial load / resume isolated server-backed attempt
-  const loadAttempt = useCallback(async () => {
-    setIsLoading(true);
+  // Start or resume isolated server-backed attempt (only after guidelines acceptance for new attempts)
+  const loadAttempt = useCallback(async (showSpinner = true) => {
+    if (showSpinner) setIsLoading(true);
     setAccessError('');
     try {
       const res = await sqlPracticeAPI.startOrResumeAttempt(setId);
@@ -170,6 +173,7 @@ export default function TakeSqlPractice() {
       setPracticeSet(payload.set);
       setAttempt(payload.attempt);
       setQuestions(payload.questions || []);
+      setGuidelinesSet(null);
 
       const initialAnswers = {};
       (payload.questions || []).forEach((q) => {
@@ -202,8 +206,45 @@ export default function TakeSqlPractice() {
   }, [setId]);
 
   useEffect(() => {
-    loadAttempt();
-  }, [loadAttempt]);
+    let active = true;
+    const init = async () => {
+      setIsLoading(true);
+      setAccessError('');
+      try {
+        const setRes = await sqlPracticeAPI.getSet(setId);
+        if (!active) return;
+        const setInfo = setRes.data?.data;
+        if (!setInfo) {
+          throw new Error('SQL Practice set not found.');
+        }
+
+        // Skip guidelines only if the student already started or completed an attempt
+        if (setInfo.attempt) {
+          await loadAttempt(true);
+          return;
+        }
+
+        setGuidelinesSet(setInfo);
+        setIsLoading(false);
+      } catch (error) {
+        if (!active) return;
+        const msg = error.response?.data?.message || error.message || 'Access denied or set not found.';
+        setAccessError(msg);
+        setIsLoading(false);
+      }
+    };
+
+    init();
+    return () => {
+      active = false;
+    };
+  }, [setId, loadAttempt]);
+
+  const handleStartFromGuidelines = async () => {
+    setIsStartingExam(true);
+    await loadAttempt(false);
+    setIsStartingExam(false);
+  };
 
   // Persist server-side answer draft
   const persistAnswer = useCallback(async (questionId, draftObj) => {
@@ -564,6 +605,39 @@ export default function TakeSqlPractice() {
             Back to SQL Practice
           </Button>
         </Card>
+      </div>
+    );
+  }
+
+  if (guidelinesSet && !attempt) {
+    const approxMins = Math.max(1, Math.round(Number(guidelinesSet.total_time_seconds || 0) / 60));
+    return (
+      <div className="page-container">
+        <ExamGuidelines
+          exam={{
+            title: guidelinesSet.title,
+            subject: 'SQL & Relational Databases',
+            description: guidelinesSet.description || 'Execute queries against isolated practice databases within the per-question timer.',
+            totalQuestions: guidelinesSet.question_count,
+            maxMarks: guidelinesSet.total_points,
+            durationMinutes: approxMins,
+            perQuestionTimed: true,
+            negativeMarking: 0,
+            questionTypeBreakdown: [
+              {
+                type: 'sql_query',
+                count: guidelinesSet.question_count,
+                marks: guidelinesSet.total_points,
+              },
+            ],
+            tabSwitchPolicy:
+              'Leaving the active examination tab or losing window focus automatically submits your SQL Practice attempt.',
+          }}
+          onStart={handleStartFromGuidelines}
+          onBack={() => navigate('/student/sql-practice')}
+          isStarting={isStartingExam}
+          backLabel="Back to SQL Practice"
+        />
       </div>
     );
   }
