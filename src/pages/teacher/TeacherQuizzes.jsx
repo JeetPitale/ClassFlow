@@ -80,10 +80,15 @@ export default function TeacherQuizzes() {
   });
 
   const [questionFormData, setQuestionFormData] = useState({
+    question_type: 'multiple_choice',
+    topic: 'General',
+    difficulty: 'Easy',
     question: '',
     options: ['', '', '', ''],
-    correctAnswer: 0,
-    marks: 5
+    correctAnswer: '0',
+    acceptedAnswersText: '',
+    explanation: '',
+    marks: 1
   });
 
   const resetQuizForm = () => {
@@ -106,7 +111,17 @@ export default function TeacherQuizzes() {
   };
 
   const resetQuestionForm = () => {
-    setQuestionFormData({ question: '', options: ['', '', '', ''], correctAnswer: 0, marks: 5 });
+    setQuestionFormData({
+      question_type: 'multiple_choice',
+      topic: 'General',
+      difficulty: 'Easy',
+      question: '',
+      options: ['', '', '', ''],
+      correctAnswer: '0',
+      acceptedAnswersText: '',
+      explanation: '',
+      marks: 1
+    });
     setEditingQuestion(null);
   };
 
@@ -320,8 +335,23 @@ export default function TeacherQuizzes() {
   };
 
   const handleAddQuestion = async () => {
-    if (!selectedQuiz || !questionFormData.question || questionFormData.options.some((o) => !o.trim())) {
-      toast({ title: 'Error', description: 'Please fill all fields', variant: 'destructive' });
+    const isTextType =
+      questionFormData.question_type === 'fill_in_blank' ||
+      questionFormData.question_type === 'short_answer';
+    const optionsToSave =
+      questionFormData.question_type === 'true_false'
+        ? ['True', 'False']
+        : isTextType
+          ? []
+          : (questionFormData.options || []).map((o) => String(o).trim());
+
+    if (
+      !selectedQuiz ||
+      !questionFormData.question.trim() ||
+      (!isTextType && optionsToSave.some((o) => !o)) ||
+      (isTextType && !String(questionFormData.correctAnswer || '').trim())
+    ) {
+      toast({ title: 'Error', description: 'Please fill all required question fields', variant: 'destructive' });
       return;
     }
 
@@ -343,13 +373,35 @@ export default function TeacherQuizzes() {
       return;
     }
 
+    const acceptedList = isTextType
+      ? (questionFormData.acceptedAnswersText || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : null;
+    if (isTextType && acceptedList && !acceptedList.includes(String(questionFormData.correctAnswer).trim())) {
+      acceptedList.unshift(String(questionFormData.correctAnswer).trim());
+    }
+
+    const requestPayload = {
+      question: questionFormData.question.trim(),
+      question_type: questionFormData.question_type || 'multiple_choice',
+      options: optionsToSave,
+      correctAnswer: isTextType ? String(questionFormData.correctAnswer).trim() : String(questionFormData.correctAnswer),
+      marks: incomingMarks,
+      topic: questionFormData.topic?.trim() || 'General',
+      difficulty: questionFormData.difficulty || 'Easy',
+      explanation: questionFormData.explanation?.trim() || '',
+      acceptedAnswers: acceptedList,
+    };
+
     try {
       let url, method, body;
 
       if (editingQuestion) {
         url = `/api/quizzes/${selectedQuiz.id}/questions/${editingQuestion.id}`;
         method = 'PUT';
-        body = JSON.stringify(questionFormData);
+        body = JSON.stringify(requestPayload);
 
         const response = await fetch(url, {
           method,
@@ -364,15 +416,12 @@ export default function TeacherQuizzes() {
         if (data.success) {
           const newQuestion = {
             id: editingQuestion.id,
-            question: questionFormData.question,
-            options: questionFormData.options,
-            correctAnswer: questionFormData.correctAnswer,
-            marks: questionFormData.marks
+            ...requestPayload,
           };
 
           setQuizzes(quizzes.map((q) =>
             q.id === selectedQuiz.id ?
-              { ...q, questions: q.questions.map((qq) => qq.id === editingQuestion.id ? { ...newQuestion } : qq) } :
+              { ...q, questions: (q.questions || []).map((qq) => qq.id === editingQuestion.id ? { ...newQuestion } : qq) } :
               q
           ));
           setSelectedQuiz((prev) => prev ? {
@@ -388,7 +437,7 @@ export default function TeacherQuizzes() {
       } else {
         url = `/api/quizzes/${selectedQuiz.id}/questions`;
         method = 'POST';
-        body = JSON.stringify(questionFormData);
+        body = JSON.stringify(requestPayload);
 
         const response = await fetch(url, {
           method,
@@ -404,12 +453,16 @@ export default function TeacherQuizzes() {
           // Update local state with real ID from backend
           const newQuestion = {
             ...data.data,
-            // Ensure local state matches view expectations
             id: data.data.id,
             question: data.data.question,
-            options: data.data.options,
+            question_type: data.data.question_type || requestPayload.question_type,
+            options: data.data.options || [],
             correctAnswer: data.data.correct_answer,
-            marks: data.data.marks
+            marks: data.data.marks,
+            topic: data.data.topic || requestPayload.topic,
+            difficulty: data.data.difficulty || requestPayload.difficulty,
+            explanation: data.data.explanation || requestPayload.explanation,
+            acceptedAnswers: acceptedList,
           };
 
           setSelectedQuiz((prev) => prev ? { ...prev, questions: [...prev.questions, newQuestion] } : null);
@@ -451,7 +504,11 @@ export default function TeacherQuizzes() {
       if (data.success) {
         setQuizzes(quizzes.map((q) =>
           q.id === selectedQuiz.id ?
-            { ...q, questions: q.questions.filter((qq) => qq.id !== questionId) } :
+            {
+              ...q,
+              question_count: Math.max(0, (q.question_count || 1) - 1),
+              questions: (q.questions || []).filter((qq) => qq.id !== questionId)
+            } :
             q
         ));
         setSelectedQuiz((prev) => prev ? { ...prev, questions: prev.questions.filter((qq) => qq.id !== questionId) } : null);
@@ -508,11 +565,32 @@ export default function TeacherQuizzes() {
 
     try {
       const url = `/api/quizzes/${selectedQuiz.id}/questions/${question.id}`;
+      const isTextType =
+        question.question_type === 'fill_in_blank' || question.question_type === 'short_answer';
+      const acceptedList = isTextType
+        ? (
+            Array.isArray(question.acceptedAnswers)
+              ? question.acceptedAnswers
+              : String(question.acceptedAnswersText || question.correctAnswer || '')
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+          )
+        : null;
+      if (isTextType && acceptedList && question.correctAnswer && !acceptedList.includes(String(question.correctAnswer).trim())) {
+        acceptedList.unshift(String(question.correctAnswer).trim());
+      }
+
       const body = JSON.stringify({
         question: question.question,
-        options: question.options,
-        correctAnswer: question.correctAnswer,
-        marks: question.marks
+        question_type: question.question_type || 'multiple_choice',
+        options: Array.isArray(question.options) ? question.options : [],
+        correctAnswer: String(question.correctAnswer ?? ''),
+        marks: question.marks,
+        topic: question.topic || 'General',
+        difficulty: question.difficulty || 'Easy',
+        explanation: question.explanation || '',
+        acceptedAnswers: acceptedList,
       });
 
       const response = await fetch(url, {
@@ -1172,50 +1250,127 @@ export default function TeacherQuizzes() {
                     return (
                       <div key={q.id} className="border border-border p-4 rounded-lg space-y-4 bg-card/50">
 
-                        {/* Question Header & Actions */}
-                        <div className="flex items-start justify-between gap-4">
-                          <div className="flex-1 space-y-2">
-                            <Label className="text-xs text-muted-foreground">Question {i + 1}</Label>
-                            <Textarea
-                              value={q.question}
-                              onChange={(e) => handleLocalQuestionChange(q.id, 'question', e.target.value)}
-                              className="min-h-[60px]"
-                              disabled={!isOwner}
-                            />
+                        {/* Question Metadata Badges & Actions */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" className="text-xs">Q{i + 1}</Badge>
+                            <Badge variant="secondary" className="text-xs">{q.question_type || 'multiple_choice'}</Badge>
+                            {q.topic && <Badge variant="outline" className="text-xs">{q.topic}</Badge>}
+                            {q.difficulty && <Badge variant="outline" className="text-xs">{q.difficulty}</Badge>}
                           </div>
                           <Button
                             variant="ghost"
                             size="sm"
-                            className="text-destructive hover:bg-destructive/10 -mt-1"
+                            className="text-destructive hover:bg-destructive/10"
                             onClick={() => handleDeleteQuestion(q.id)}
                             disabled={!isOwner}>
                             <Trash2 className="w-4 h-4" />
                           </Button>
                         </div>
 
-                        {/* Options */}
+                        {/* Question Prompt */}
                         <div className="space-y-2">
-                          <Label className="text-xs text-muted-foreground">Options (Select correct answer)</Label>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            {q.options.map((opt, optIndex) => (
-                              <div key={optIndex} className="flex items-center gap-2">
-                                <input
-                                  type="radio"
-                                  name={`correctAnswer-${q.id}`}
-                                  checked={parseInt(q.correctAnswer) === optIndex}
-                                  onChange={() => handleLocalQuestionChange(q.id, 'correctAnswer', optIndex)}
-                                  className="w-4 h-4 accent-primary flex-shrink-0"
-                                  disabled={!isOwner}
-                                />
-                                <Input
-                                  value={opt}
-                                  onChange={(e) => handleLocalQuestionChange(q.id, 'options', e.target.value, optIndex)}
-                                  className="h-9"
-                                  disabled={!isOwner}
-                                />
-                              </div>
-                            ))}
+                          <Label className="text-xs text-muted-foreground">Question {i + 1}</Label>
+                          <Textarea
+                            value={q.question}
+                            onChange={(e) => handleLocalQuestionChange(q.id, 'question', e.target.value)}
+                            className="min-h-[60px]"
+                            disabled={!isOwner}
+                          />
+                        </div>
+
+                        {/* Type, Topic & Difficulty */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div className="space-y-1">
+                            <Label className="text-xs text-muted-foreground">Topic</Label>
+                            <Input
+                              value={q.topic || 'General'}
+                              onChange={(e) => handleLocalQuestionChange(q.id, 'topic', e.target.value)}
+                              className="h-9"
+                              disabled={!isOwner}
+                            />
                           </div>
+                          <div className="space-y-1">
+                            <Label className="text-xs text-muted-foreground">Difficulty</Label>
+                            <Select
+                              value={q.difficulty || 'Easy'}
+                              onValueChange={(val) => handleLocalQuestionChange(q.id, 'difficulty', val)}
+                              disabled={!isOwner}
+                            >
+                              <SelectTrigger className="h-9">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="Easy">Easy</SelectItem>
+                                <SelectItem value="Moderate">Moderate</SelectItem>
+                                <SelectItem value="Hard">Hard</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+
+                        {/* Answer / Options */}
+                        {(q.question_type === 'fill_in_blank' || q.question_type === 'short_answer' || !Array.isArray(q.options) || q.options.length === 0) ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <Label className="text-xs text-muted-foreground">Verified Correct Answer</Label>
+                              <Input
+                                value={q.correctAnswer ?? ''}
+                                onChange={(e) => handleLocalQuestionChange(q.id, 'correctAnswer', e.target.value)}
+                                className="h-9"
+                                disabled={!isOwner}
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <Label className="text-xs text-muted-foreground">Accepted Variants (comma-separated)</Label>
+                              <Input
+                                value={q.acceptedAnswersText !== undefined ? q.acceptedAnswersText : (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers.join(', ') : '')}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  handleLocalQuestionChange(q.id, 'acceptedAnswersText', raw);
+                                  handleLocalQuestionChange(q.id, 'acceptedAnswers', raw.split(',').map((s) => s.trim()).filter(Boolean));
+                                }}
+                                className="h-9"
+                                disabled={!isOwner}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <Label className="text-xs text-muted-foreground">Options (Select correct answer)</Label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                              {q.options.map((opt, optIndex) => (
+                                <div key={optIndex} className="flex items-center gap-2">
+                                  <input
+                                    type="radio"
+                                    name={`correctAnswer-${q.id}`}
+                                    checked={parseInt(q.correctAnswer, 10) === optIndex}
+                                    onChange={() => handleLocalQuestionChange(q.id, 'correctAnswer', optIndex)}
+                                    className="w-4 h-4 accent-primary flex-shrink-0"
+                                    disabled={!isOwner}
+                                  />
+                                  <Input
+                                    value={opt}
+                                    onChange={(e) => handleLocalQuestionChange(q.id, 'options', e.target.value, optIndex)}
+                                    className="h-9"
+                                    disabled={!isOwner || q.question_type === 'true_false'}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Explanation */}
+                        <div className="space-y-1">
+                          <Label className="text-xs text-muted-foreground">Explanation</Label>
+                          <Textarea
+                            value={q.explanation || ''}
+                            onChange={(e) => handleLocalQuestionChange(q.id, 'explanation', e.target.value)}
+                            rows={2}
+                            placeholder="Explanation shown after submission..."
+                            disabled={!isOwner}
+                          />
                         </div>
 
                         {/* Footer: Marks & Save */}
@@ -1268,6 +1423,62 @@ export default function TeacherQuizzes() {
               <h4 className="text-sm font-medium text-foreground">
                 Add New Question
               </h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="space-y-1.5">
+                  <Label>Question Type</Label>
+                  <Select
+                    value={questionFormData.question_type || 'multiple_choice'}
+                    onValueChange={(nextType) => {
+                      if (nextType === 'true_false') {
+                        setQuestionFormData((prev) => ({ ...prev, question_type: nextType, options: ['True', 'False'], correctAnswer: '0' }));
+                      } else if (nextType === 'fill_in_blank' || nextType === 'short_answer') {
+                        setQuestionFormData((prev) => ({ ...prev, question_type: nextType, options: [], correctAnswer: '' }));
+                      } else {
+                        setQuestionFormData((prev) => ({ ...prev, question_type: nextType, options: prev.options?.length >= 4 ? prev.options : ['', '', '', ''], correctAnswer: '0' }));
+                      }
+                    }}
+                    disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="multiple_choice">Multiple Choice</SelectItem>
+                      <SelectItem value="true_false">True or False</SelectItem>
+                      <SelectItem value="fill_in_blank">Fill in the Blanks</SelectItem>
+                      <SelectItem value="assertion_reasoning">Assertion &amp; Reasoning</SelectItem>
+                      <SelectItem value="competency_based">Competency Based</SelectItem>
+                      <SelectItem value="short_answer">Short Answer</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Topic</Label>
+                  <Input
+                    value={questionFormData.topic}
+                    onChange={(e) => setQuestionFormData({ ...questionFormData, topic: e.target.value })}
+                    placeholder="e.g., UI Control Blocks"
+                    disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Difficulty</Label>
+                  <Select
+                    value={questionFormData.difficulty || 'Easy'}
+                    onValueChange={(val) => setQuestionFormData({ ...questionFormData, difficulty: val })}
+                    disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="Easy">Easy</SelectItem>
+                      <SelectItem value="Moderate">Moderate</SelectItem>
+                      <SelectItem value="Hard">Hard</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
               <div className="space-y-2">
                 <Label>Question *</Label>
                 <Textarea
@@ -1279,31 +1490,64 @@ export default function TeacherQuizzes() {
                 />
 
               </div>
-              <div className="space-y-2">
-                <Label>Options *</Label>
-                <div className="flex flex-col gap-2 sm:grid sm:grid-cols-2">
-                  {questionFormData.options.map((option, i) =>
-                    <div key={i} className="flex items-center gap-2">
-                      <Input
-                        value={option}
-                        onChange={(e) => updateOptionValue(i, e.target.value)}
-                        placeholder={`Option ${i + 1}`}
-                        disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
-                      />
-
-                      <input
-                        type="radio"
-                        name="correctAnswer"
-                        checked={parseInt(questionFormData.correctAnswer) === i}
-                        onChange={() => setQuestionFormData({ ...questionFormData, correctAnswer: i })}
-                        className="w-4 h-4 accent-primary"
-                        disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
-                      />
-
-                    </div>
-                  )}
+              {(questionFormData.question_type === 'fill_in_blank' || questionFormData.question_type === 'short_answer') ? (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label>Verified Correct Answer *</Label>
+                    <Input
+                      value={questionFormData.correctAnswer}
+                      onChange={(e) => setQuestionFormData({ ...questionFormData, correctAnswer: e.target.value })}
+                      placeholder="Exact expected answer"
+                      disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label>Accepted Variants (comma-separated)</Label>
+                    <Input
+                      value={questionFormData.acceptedAnswersText}
+                      onChange={(e) => setQuestionFormData({ ...questionFormData, acceptedAnswersText: e.target.value })}
+                      placeholder="e.g., Define, Defining"
+                      disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                    />
+                  </div>
                 </div>
-                <p className="text-xs text-muted-foreground">Select the correct answer</p>
+              ) : (
+                <div className="space-y-2">
+                  <Label>Options *</Label>
+                  <div className="flex flex-col gap-2 sm:grid sm:grid-cols-2">
+                    {questionFormData.options.map((option, i) =>
+                      <div key={i} className="flex items-center gap-2">
+                        <Input
+                          value={option}
+                          onChange={(e) => updateOptionValue(i, e.target.value)}
+                          placeholder={`Option ${i + 1}`}
+                          disabled={questionFormData.question_type === 'true_false' || !(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                        />
+
+                        <input
+                          type="radio"
+                          name="correctAnswer"
+                          checked={parseInt(questionFormData.correctAnswer, 10) === i}
+                          onChange={() => setQuestionFormData({ ...questionFormData, correctAnswer: String(i) })}
+                          className="w-4 h-4 accent-primary"
+                          disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                        />
+
+                      </div>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">Select the correct answer</p>
+                </div>
+              )}
+              <div className="space-y-1.5">
+                <Label>Explanation</Label>
+                <Textarea
+                  value={questionFormData.explanation}
+                  onChange={(e) => setQuestionFormData({ ...questionFormData, explanation: e.target.value })}
+                  placeholder="Explanation shown after submission..."
+                  rows={2}
+                  disabled={!(user && selectedQuiz && (user.role === 'admin' || String(user.id) === String(selectedQuiz.created_by_teacher_id)))}
+                />
               </div>
               <div className="w-32">
                 <Label>Marks</Label>

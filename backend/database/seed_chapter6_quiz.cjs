@@ -551,22 +551,27 @@ async function run() {
     console.log('All quiz schema columns already present.');
   }
 
-  // 3. Duplicate prevention check
+  // 3. Duplicate prevention check (assign ownership to Jeet Pitale / 23ci2020044@gmail.com when present)
   const title = 'Chapter 6 – Creating an App';
   const lookup = await executeTurso([
     {
       sql: 'SELECT id FROM quizzes WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) LIMIT 1',
       args: [argText(title)],
     },
+    "SELECT id FROM teachers WHERE LOWER(email) = '23ci2020044@gmail.com' LIMIT 1",
     'SELECT id FROM teachers ORDER BY id ASC LIMIT 1',
   ]);
 
   let quizId = lookup[0]?.response?.result?.rows?.[0]?.[0]?.value
     ? Number(lookup[0].response.result.rows[0][0].value)
     : null;
-  const teacherId = lookup[1]?.response?.result?.rows?.[0]?.[0]?.value
+  const preferredTeacherId = lookup[1]?.response?.result?.rows?.[0]?.[0]?.value
     ? Number(lookup[1].response.result.rows[0][0].value)
+    : null;
+  const fallbackTeacherId = lookup[2]?.response?.result?.rows?.[0]?.[0]?.value
+    ? Number(lookup[2].response.result.rows[0][0].value)
     : 1;
+  const teacherId = preferredTeacherId || fallbackTeacherId;
 
   const instructions = [
     'All 30 questions are grounded strictly in Chapter 6 – Creating an App (Define, Design, Code, Test; Code.org App Lab; UI elements & properties; unique IDs; UI control blocks; History Flashcards; Welcome to the Zoo).',
@@ -583,7 +588,13 @@ async function run() {
     ]);
     const existingCount = Number(qCountRes[0]?.response?.result?.rows?.[0]?.[0]?.value || 0);
     if (existingCount >= 30) {
-      console.log(`Quiz id=${quizId} already has ${existingCount} questions. Skipping to avoid duplicates.`);
+      await executeTurso([
+        {
+          sql: 'UPDATE quizzes SET created_by_teacher_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+          args: [argInt(teacherId), argInt(quizId)],
+        },
+      ]);
+      console.log(`Quiz id=${quizId} already has ${existingCount} questions (owner teacher_id=${teacherId}). Skipping to avoid duplicates.`);
       return;
     }
     await executeTurso([{ sql: 'DELETE FROM quiz_questions WHERE quiz_id = ?', args: [argInt(quizId)] }]);
