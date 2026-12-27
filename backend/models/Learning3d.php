@@ -1,8 +1,7 @@
 <?php
 /**
- * 3D Learning Model
- * Isolated database persistence for 3D lessons, private photo/model assets,
- * semester/student assignments, and module-specific learning progress.
+ * 3D Learning Model (Refined with Asset Versioning, Rollback & Teacher Sketchfab OAuth)
+ * Isolated persistence under learning3d_* namespace; zero impact on existing ClassFlow tables.
  */
 
 require_once __DIR__ . '/../config/database.php';
@@ -54,7 +53,17 @@ class Learning3d
               `generation_error` TEXT DEFAULT NULL,
               `published_at` TIMESTAMP NULL DEFAULT NULL,
               `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-              `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+              `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              `manufacturer` VARCHAR(120) DEFAULT '',
+              `model_number` VARCHAR(120) DEFAULT '',
+              `board_version` VARCHAR(60) DEFAULT '',
+              `variant_key` VARCHAR(80) DEFAULT '',
+              `active_asset_version` INTEGER NOT NULL DEFAULT 1,
+              `active_model_asset_id` INTEGER NULL DEFAULT NULL,
+              `audit_status` VARCHAR(40) DEFAULT 'ok',
+              `audit_notes` TEXT DEFAULT '',
+              `attribution_json` TEXT DEFAULT NULL,
+              `candidate_assets_json` TEXT DEFAULT NULL
             )",
             "CREATE TABLE IF NOT EXISTS `learning3d_assets` (
               `id` INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -69,6 +78,12 @@ class Learning3d
               `height` INTEGER NULL DEFAULT NULL,
               `dominant_colors_json` TEXT DEFAULT NULL,
               `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+              `asset_version` INTEGER NOT NULL DEFAULT 1,
+              `is_active` BOOLEAN NOT NULL DEFAULT 1,
+              `replaced_asset_id` INTEGER NULL DEFAULT NULL,
+              `source_provider` VARCHAR(50) DEFAULT 'upload',
+              `source_uid` VARCHAR(80) DEFAULT NULL,
+              `attribution_json` TEXT DEFAULT NULL,
               FOREIGN KEY (`lesson_id`) REFERENCES `learning3d_lessons`(`id`) ON DELETE CASCADE
             )",
             "CREATE TABLE IF NOT EXISTS `learning3d_assignments` (
@@ -99,11 +114,68 @@ class Learning3d
               UNIQUE (`lesson_id`, `student_id`),
               FOREIGN KEY (`lesson_id`) REFERENCES `learning3d_lessons`(`id`) ON DELETE CASCADE
             )",
+            "CREATE TABLE IF NOT EXISTS `learning3d_oauth_tokens` (
+              `teacher_id` INTEGER PRIMARY KEY,
+              `provider` VARCHAR(40) NOT NULL DEFAULT 'sketchfab',
+              `access_token` TEXT NOT NULL,
+              `refresh_token` TEXT DEFAULT NULL,
+              `expires_at` INTEGER NULL DEFAULT NULL,
+              `account_username` VARCHAR(120) DEFAULT '',
+              `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )",
         ];
 
         foreach ($statements as $sql) {
             $this->conn->exec($sql);
         }
+
+        // Additive columns for pre-existing tables created before refinement
+        $lPragma = $this->conn->query("PRAGMA table_info(learning3d_lessons)");
+        $lCols = [];
+        if ($lPragma) {
+            foreach ($lPragma->fetchAll() as $row) {
+                $lCols[$row['name']] = true;
+            }
+        }
+        $lessonExtras = [
+            'manufacturer' => "ALTER TABLE learning3d_lessons ADD COLUMN manufacturer VARCHAR(120) DEFAULT ''",
+            'model_number' => "ALTER TABLE learning3d_lessons ADD COLUMN model_number VARCHAR(120) DEFAULT ''",
+            'board_version' => "ALTER TABLE learning3d_lessons ADD COLUMN board_version VARCHAR(60) DEFAULT ''",
+            'variant_key' => "ALTER TABLE learning3d_lessons ADD COLUMN variant_key VARCHAR(80) DEFAULT ''",
+            'active_asset_version' => "ALTER TABLE learning3d_lessons ADD COLUMN active_asset_version INTEGER NOT NULL DEFAULT 1",
+            'active_model_asset_id' => "ALTER TABLE learning3d_lessons ADD COLUMN active_model_asset_id INTEGER NULL DEFAULT NULL",
+            'audit_status' => "ALTER TABLE learning3d_lessons ADD COLUMN audit_status VARCHAR(40) DEFAULT 'ok'",
+            'audit_notes' => "ALTER TABLE learning3d_lessons ADD COLUMN audit_notes TEXT DEFAULT ''",
+            'attribution_json' => "ALTER TABLE learning3d_lessons ADD COLUMN attribution_json TEXT DEFAULT NULL",
+            'candidate_assets_json' => "ALTER TABLE learning3d_lessons ADD COLUMN candidate_assets_json TEXT DEFAULT NULL",
+        ];
+        foreach ($lessonExtras as $col => $ddl) {
+            if (!isset($lCols[$col])) {
+                $this->conn->exec($ddl);
+            }
+        }
+
+        $aPragma = $this->conn->query("PRAGMA table_info(learning3d_assets)");
+        $aCols = [];
+        if ($aPragma) {
+            foreach ($aPragma->fetchAll() as $row) {
+                $aCols[$row['name']] = true;
+            }
+        }
+        $assetExtras = [
+            'asset_version' => "ALTER TABLE learning3d_assets ADD COLUMN asset_version INTEGER NOT NULL DEFAULT 1",
+            'is_active' => "ALTER TABLE learning3d_assets ADD COLUMN is_active BOOLEAN NOT NULL DEFAULT 1",
+            'replaced_asset_id' => "ALTER TABLE learning3d_assets ADD COLUMN replaced_asset_id INTEGER NULL DEFAULT NULL",
+            'source_provider' => "ALTER TABLE learning3d_assets ADD COLUMN source_provider VARCHAR(50) DEFAULT 'upload'",
+            'source_uid' => "ALTER TABLE learning3d_assets ADD COLUMN source_uid VARCHAR(80) DEFAULT NULL",
+            'attribution_json' => "ALTER TABLE learning3d_assets ADD COLUMN attribution_json TEXT DEFAULT NULL",
+        ];
+        foreach ($assetExtras as $col => $ddl) {
+            if (!isset($aCols[$col])) {
+                $this->conn->exec($ddl);
+            }
+        }
+
         self::$tablesEnsured = true;
     }
 
@@ -114,13 +186,17 @@ class Learning3d
                    created_by_teacher_id, recognition_confidence, recognition_provider, recognition_status,
                    teacher_hint, candidates_json, reconstruction_mode, is_approximation, approximation_note,
                    summary_explanation, working_principle, learning_objectives_json, example_application,
-                   scene_spec_json, generation_status, generation_log_json, generation_error)
+                   scene_spec_json, generation_status, generation_log_json, generation_error,
+                   manufacturer, model_number, board_version, variant_key, active_asset_version,
+                   active_model_asset_id, audit_status, audit_notes, attribution_json, candidate_assets_json)
                   VALUES
                   (:title, :subject, :object_name, :object_category, :status, :semester, :assignment_mode,
                    :teacher_id, :conf, :provider, :rec_status,
                    :teacher_hint, :candidates_json, :recon_mode, :is_approx, :approx_note,
                    :summary_explanation, :working_principle, :objectives_json, :example_app,
-                   :scene_spec_json, :gen_status, :gen_log_json, :gen_error)";
+                   :scene_spec_json, :gen_status, :gen_log_json, :gen_error,
+                   :manufacturer, :model_number, :board_version, :variant_key, :active_ver,
+                   :active_mid, :audit_status, :audit_notes, :attr_json, :cand_assets_json)";
 
         $stmt = $this->conn->prepare($query);
         $stmt->bindValue(':title', (string) $data['title']);
@@ -147,6 +223,16 @@ class Learning3d
         $stmt->bindValue(':gen_status', (string) ($data['generation_status'] ?? 'succeeded'));
         $stmt->bindValue(':gen_log_json', json_encode($data['generation_log'] ?? []));
         $stmt->bindValue(':gen_error', $data['generation_error'] ?? null);
+        $stmt->bindValue(':manufacturer', (string) ($data['manufacturer'] ?? ''));
+        $stmt->bindValue(':model_number', (string) ($data['model_number'] ?? ''));
+        $stmt->bindValue(':board_version', (string) ($data['board_version'] ?? ''));
+        $stmt->bindValue(':variant_key', (string) ($data['variant_key'] ?? ''));
+        $stmt->bindValue(':active_ver', (int) ($data['active_asset_version'] ?? 1));
+        $stmt->bindValue(':active_mid', isset($data['active_model_asset_id']) ? (int) $data['active_model_asset_id'] : null);
+        $stmt->bindValue(':audit_status', (string) ($data['audit_status'] ?? 'ok'));
+        $stmt->bindValue(':audit_notes', (string) ($data['audit_notes'] ?? ''));
+        $stmt->bindValue(':attr_json', isset($data['attribution']) ? json_encode($data['attribution']) : null);
+        $stmt->bindValue(':cand_assets_json', isset($data['candidate_assets']) ? json_encode($data['candidate_assets']) : null);
 
         $stmt->execute();
         return (int) $this->conn->lastInsertId();
@@ -175,6 +261,15 @@ class Learning3d
                       example_application = :example_app,
                       scene_spec_json = :scene_spec_json,
                       generation_log_json = :gen_log_json,
+                      generation_error = :gen_error,
+                      manufacturer = :manufacturer,
+                      model_number = :model_number,
+                      board_version = :board_version,
+                      variant_key = :variant_key,
+                      audit_status = :audit_status,
+                      audit_notes = :audit_notes,
+                      attribution_json = :attr_json,
+                      candidate_assets_json = :cand_assets_json,
                       updated_at = CURRENT_TIMESTAMP
                   WHERE id = :id";
 
@@ -199,8 +294,25 @@ class Learning3d
         $stmt->bindValue(':example_app', (string) ($data['example_application'] ?? ''));
         $stmt->bindValue(':scene_spec_json', is_string($data['scene_spec']) ? $data['scene_spec'] : json_encode($data['scene_spec'] ?? []));
         $stmt->bindValue(':gen_log_json', is_string($data['generation_log']) ? $data['generation_log'] : json_encode($data['generation_log'] ?? []));
+        $stmt->bindValue(':gen_error', $data['generation_error'] ?? null);
+        $stmt->bindValue(':manufacturer', (string) ($data['manufacturer'] ?? ''));
+        $stmt->bindValue(':model_number', (string) ($data['model_number'] ?? ''));
+        $stmt->bindValue(':board_version', (string) ($data['board_version'] ?? ''));
+        $stmt->bindValue(':variant_key', (string) ($data['variant_key'] ?? ''));
+        $stmt->bindValue(':audit_status', (string) ($data['audit_status'] ?? 'ok'));
+        $stmt->bindValue(':audit_notes', (string) ($data['audit_notes'] ?? ''));
+        $stmt->bindValue(':attr_json', isset($data['attribution']) ? (is_string($data['attribution']) ? $data['attribution'] : json_encode($data['attribution'])) : null);
+        $stmt->bindValue(':cand_assets_json', isset($data['candidate_assets']) ? (is_string($data['candidate_assets']) ? $data['candidate_assets'] : json_encode($data['candidate_assets'])) : null);
         $stmt->bindValue(':id', $id);
 
+        return $stmt->execute();
+    }
+
+    public function updateCandidateAssets(int $lessonId, array $candidates): bool
+    {
+        $stmt = $this->conn->prepare("UPDATE learning3d_lessons SET candidate_assets_json = :cand, updated_at = CURRENT_TIMESTAMP WHERE id = :id");
+        $stmt->bindValue(':cand', json_encode($candidates));
+        $stmt->bindValue(':id', $lessonId);
         return $stmt->execute();
     }
 
@@ -210,6 +322,169 @@ class Learning3d
         $stmt->bindValue(':spec', json_encode($sceneSpec));
         $stmt->bindValue(':id', $id);
         return $stmt->execute();
+    }
+
+    /**
+     * Attach a verified new 3D model asset cleanly with versioned retention & rollback history.
+     * Never overwrites or deletes prior versions.
+     */
+    public function attachVersionedModelAsset(int $lessonId, array $asset, array $sceneSpec, array $attribution, string $reconMode, string $auditNotes = ''): int
+    {
+        $lesson = $this->findLessonById($lessonId);
+        $prevActiveId = !empty($lesson['active_model_asset_id']) ? (int) $lesson['active_model_asset_id'] : null;
+
+        $verStmt = $this->conn->prepare("SELECT COALESCE(MAX(asset_version), 0) as max_v FROM learning3d_assets WHERE lesson_id = :lid AND asset_kind != 'source_photo'");
+        $verStmt->bindValue(':lid', $lessonId);
+        $verStmt->execute();
+        $rowV = $verStmt->fetch();
+        $nextVer = ((int) ($rowV['max_v'] ?? 0)) + 1;
+
+        // Deactivate prior 3D model versions without deleting them (preserved for rollback)
+        $deact = $this->conn->prepare("UPDATE learning3d_assets SET is_active = 0 WHERE lesson_id = :lid AND asset_kind != 'source_photo'");
+        $deact->bindValue(':lid', $lessonId);
+        $deact->execute();
+
+        $newId = $this->addAsset($lessonId, array_merge($asset, [
+            'asset_version' => $nextVer,
+            'is_active' => 1,
+            'replaced_asset_id' => $prevActiveId,
+            'attribution' => $attribution,
+        ]));
+
+        $sceneSpec['metadata']['custom_model_asset_id'] = $newId;
+        $sceneSpec['metadata']['active_asset_version'] = $nextVer;
+        $sceneSpec['metadata']['attribution'] = $attribution;
+
+        $upd = $this->conn->prepare(
+            "UPDATE learning3d_lessons
+             SET active_asset_version = :ver,
+                 active_model_asset_id = :mid,
+                 reconstruction_mode = :rmode,
+                 attribution_json = :attr,
+                 scene_spec_json = :spec,
+                 is_approximation = :is_approx,
+                 audit_status = 'repaired',
+                 audit_notes = :notes,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = :lid"
+        );
+        $upd->bindValue(':ver', $nextVer);
+        $upd->bindValue(':mid', $newId);
+        $upd->bindValue(':rmode', $reconMode);
+        $upd->bindValue(':attr', json_encode($attribution));
+        $upd->bindValue(':spec', json_encode($sceneSpec));
+        $upd->bindValue(':is_approx', 0);
+        $upd->bindValue(':notes', $auditNotes);
+        $upd->bindValue(':lid', $lessonId);
+        $upd->execute();
+
+        return $newId;
+    }
+
+    /**
+     * Roll back lesson to an earlier stored model asset version or back to verified procedural geometry ('procedural').
+     */
+    public function rollbackModelAsset(int $lessonId, ?int $targetAssetId = null): bool
+    {
+        $lesson = $this->findLessonById($lessonId);
+        if (!$lesson) {
+            return false;
+        }
+        $sceneSpec = json_decode($lesson['scene_spec_json'] ?? '{}', true) ?: [];
+
+        $deact = $this->conn->prepare("UPDATE learning3d_assets SET is_active = 0 WHERE lesson_id = :lid AND asset_kind != 'source_photo'");
+        $deact->bindValue(':lid', $lessonId);
+        $deact->execute();
+
+        if ($targetAssetId === null || $targetAssetId <= 0) {
+            unset($sceneSpec['metadata']['custom_model_asset_id']);
+            unset($sceneSpec['metadata']['attribution']);
+            $defaultAttr = [
+                'provider' => 'ClassFlow Verified Procedural Synthesizer',
+                'model_title' => $lesson['object_name'],
+                'license_label' => 'Built-in Educational Geometry',
+            ];
+            $upd = $this->conn->prepare(
+                "UPDATE learning3d_lessons
+                 SET active_model_asset_id = NULL,
+                     reconstruction_mode = 'verified_procedural_blueprint',
+                     attribution_json = :attr,
+                     scene_spec_json = :spec,
+                     is_approximation = 1,
+                     audit_notes = 'Rolled back to variant-matched procedural geometry.',
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :lid"
+            );
+            $upd->bindValue(':attr', json_encode($defaultAttr));
+            $upd->bindValue(':spec', json_encode($sceneSpec));
+            $upd->bindValue(':lid', $lessonId);
+            return $upd->execute();
+        }
+
+        $target = $this->findAssetById($lessonId, $targetAssetId);
+        if (!$target || $target['asset_kind'] === 'source_photo') {
+            return false;
+        }
+
+        $act = $this->conn->prepare("UPDATE learning3d_assets SET is_active = 1 WHERE id = :aid AND lesson_id = :lid");
+        $act->bindValue(':aid', $targetAssetId);
+        $act->bindValue(':lid', $lessonId);
+        $act->execute();
+
+        $attr = json_decode($target['attribution_json'] ?? '{}', true) ?: [];
+
+        if ($target['asset_kind'] === 'procedural_snapshot') {
+            $restoredSpec = json_decode(base64_decode((string) ($target['file_data'] ?? '')), true);
+            if (!is_array($restoredSpec) || empty($restoredSpec['geometry_nodes'])) {
+                return false;
+            }
+            unset($restoredSpec['metadata']['custom_model_asset_id']);
+            $restoredSpec['metadata']['active_asset_version'] = (int) ($target['asset_version'] ?? 1);
+            $upd = $this->conn->prepare(
+                "UPDATE learning3d_lessons
+                 SET active_asset_version = :ver,
+                     active_model_asset_id = NULL,
+                     variant_key = :vkey,
+                     reconstruction_mode = :rmode,
+                     attribution_json = :attr,
+                     scene_spec_json = :spec,
+                     audit_notes = :notes,
+                     updated_at = CURRENT_TIMESTAMP
+                 WHERE id = :lid"
+            );
+            $upd->bindValue(':ver', (int) ($target['asset_version'] ?? 1));
+            $upd->bindValue(':vkey', (string) ($restoredSpec['metadata']['variant_key'] ?? $lesson['variant_key'] ?? ''));
+            $upd->bindValue(':rmode', $target['source_provider'] ?: 'verified_procedural_blueprint');
+            $upd->bindValue(':attr', json_encode($attr));
+            $upd->bindValue(':spec', json_encode($restoredSpec));
+            $upd->bindValue(':notes', 'Rolled back to procedural snapshot #' . $targetAssetId . ' (v' . (int) ($target['asset_version'] ?? 1) . ')');
+            $upd->bindValue(':lid', $lessonId);
+            return $upd->execute();
+        }
+
+        $sceneSpec['metadata']['custom_model_asset_id'] = $targetAssetId;
+        $sceneSpec['metadata']['active_asset_version'] = (int) ($target['asset_version'] ?? 1);
+        $sceneSpec['metadata']['attribution'] = $attr;
+
+        $upd = $this->conn->prepare(
+            "UPDATE learning3d_lessons
+             SET active_asset_version = :ver,
+                 active_model_asset_id = :mid,
+                 reconstruction_mode = :rmode,
+                 attribution_json = :attr,
+                 scene_spec_json = :spec,
+                 audit_notes = :notes,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = :lid"
+        );
+        $upd->bindValue(':ver', (int) ($target['asset_version'] ?? 1));
+        $upd->bindValue(':mid', $targetAssetId);
+        $upd->bindValue(':rmode', $target['source_provider'] === 'sketchfab' ? 'sketchfab_imported_gltf' : 'custom_glb_model');
+        $upd->bindValue(':attr', json_encode($attr));
+        $upd->bindValue(':spec', json_encode($sceneSpec));
+        $upd->bindValue(':notes', 'Rolled back to asset #' . $targetAssetId . ' (v' . (int) ($target['asset_version'] ?? 1) . ')');
+        $upd->bindValue(':lid', $lessonId);
+        return $upd->execute();
     }
 
     public function publishAndAssign(int $lessonId, int $teacherId, string $assignmentMode, ?int $semester, array $studentIds): bool
@@ -289,9 +564,12 @@ class Learning3d
     public function addAsset(int $lessonId, array $asset): int
     {
         $query = "INSERT INTO learning3d_assets
-                  (lesson_id, asset_kind, view_label, original_name, mime_type, file_size, file_data, width, height, dominant_colors_json)
+                  (lesson_id, asset_kind, view_label, original_name, mime_type, file_size, file_data,
+                   width, height, dominant_colors_json, asset_version, is_active, replaced_asset_id,
+                   source_provider, source_uid, attribution_json)
                   VALUES
-                  (:lid, :kind, :view_label, :orig, :mime, :size, :data, :w, :h, :colors)";
+                  (:lid, :kind, :view_label, :orig, :mime, :size, :data,
+                   :w, :h, :colors, :ver, :is_act, :rep_id, :sprov, :suid, :attr)";
         $stmt = $this->conn->prepare($query);
         $stmt->bindValue(':lid', $lessonId);
         $stmt->bindValue(':kind', (string) ($asset['asset_kind'] ?? 'source_photo'));
@@ -303,13 +581,21 @@ class Learning3d
         $stmt->bindValue(':w', $asset['width'] !== null ? (int) $asset['width'] : null);
         $stmt->bindValue(':h', $asset['height'] !== null ? (int) $asset['height'] : null);
         $stmt->bindValue(':colors', json_encode($asset['dominant_colors'] ?? []));
+        $stmt->bindValue(':ver', (int) ($asset['asset_version'] ?? 1));
+        $stmt->bindValue(':is_act', !array_key_exists('is_active', $asset) || !empty($asset['is_active']) ? 1 : 0);
+        $stmt->bindValue(':rep_id', isset($asset['replaced_asset_id']) ? (int) $asset['replaced_asset_id'] : null);
+        $stmt->bindValue(':sprov', (string) ($asset['source_provider'] ?? 'upload'));
+        $stmt->bindValue(':suid', $asset['source_uid'] ?? null);
+        $stmt->bindValue(':attr', isset($asset['attribution']) ? json_encode($asset['attribution']) : null);
         $stmt->execute();
         return (int) $this->conn->lastInsertId();
     }
 
     public function getLessonAssetsMetadata(int $lessonId): array
     {
-        $query = "SELECT id, lesson_id, asset_kind, view_label, original_name, mime_type, file_size, width, height, dominant_colors_json, created_at
+        $query = "SELECT id, lesson_id, asset_kind, view_label, original_name, mime_type, file_size,
+                  width, height, dominant_colors_json, asset_version, is_active, replaced_asset_id,
+                  source_provider, source_uid, attribution_json, created_at
                   FROM learning3d_assets
                   WHERE lesson_id = :lid
                   ORDER BY id ASC";
@@ -321,7 +607,7 @@ class Learning3d
 
     public function getLessonPhotoRecordsForPipeline(int $lessonId): array
     {
-        $query = "SELECT id, original_name, mime_type, file_size, file_data, width, height
+        $query = "SELECT id, original_name, mime_type, file_size, file_data, width, height, dominant_colors_json
                   FROM learning3d_assets
                   WHERE lesson_id = :lid AND asset_kind = 'source_photo'
                   ORDER BY id ASC";
@@ -336,6 +622,7 @@ class Learning3d
                 'mime_type' => $r['mime_type'],
                 'width' => $r['width'] !== null ? (int) $r['width'] : null,
                 'height' => $r['height'] !== null ? (int) $r['height'] : null,
+                'dominant_colors_json' => $r['dominant_colors_json'],
                 'raw_bytes' => base64_decode((string) $r['file_data']) ?: '',
             ];
         }, $rows);
@@ -366,9 +653,10 @@ class Learning3d
 
     public function getLessonsByTeacher(int $teacherId): array
     {
-        $query = "SELECT l.id, l.title, l.subject, l.object_name, l.object_category, l.status,
+        $query = "SELECT l.id, l.title, l.subject, l.object_name, l.object_category, l.variant_key, l.status,
                   l.semester, l.assignment_mode, l.created_by_teacher_id, l.recognition_confidence,
                   l.recognition_provider, l.recognition_status, l.reconstruction_mode, l.is_approximation,
+                  l.active_asset_version, l.active_model_asset_id, l.audit_status, l.attribution_json,
                   l.published_at, l.created_at, l.updated_at,
                   (SELECT COUNT(*) FROM learning3d_assets a WHERE a.lesson_id = l.id AND a.asset_kind = 'source_photo') as photo_count,
                   (SELECT COUNT(*) FROM learning3d_progress p WHERE p.lesson_id = l.id) as student_engagement_count,
@@ -384,9 +672,10 @@ class Learning3d
 
     public function getAllLessons(): array
     {
-        $query = "SELECT l.id, l.title, l.subject, l.object_name, l.object_category, l.status,
+        $query = "SELECT l.id, l.title, l.subject, l.object_name, l.object_category, l.variant_key, l.status,
                   l.semester, l.assignment_mode, l.created_by_teacher_id, l.recognition_confidence,
                   l.recognition_provider, l.recognition_status, l.reconstruction_mode, l.is_approximation,
+                  l.active_asset_version, l.active_model_asset_id, l.audit_status, l.attribution_json,
                   l.published_at, l.created_at, l.updated_at, t.name as teacher_name,
                   (SELECT COUNT(*) FROM learning3d_assets a WHERE a.lesson_id = l.id AND a.asset_kind = 'source_photo') as photo_count,
                   (SELECT COUNT(*) FROM learning3d_progress p WHERE p.lesson_id = l.id) as student_engagement_count,
@@ -401,10 +690,10 @@ class Learning3d
 
     public function getAssignedPublishedLessonsForStudent(int $studentId, int $studentSemester): array
     {
-        $query = "SELECT DISTINCT l.id, l.title, l.subject, l.object_name, l.object_category,
+        $query = "SELECT DISTINCT l.id, l.title, l.subject, l.object_name, l.object_category, l.variant_key,
                   l.semester, l.assignment_mode, l.recognition_confidence, l.reconstruction_mode,
-                  l.is_approximation, l.approximation_note, l.summary_explanation, l.published_at, l.created_at,
-                  t.name as teacher_name,
+                  l.is_approximation, l.approximation_note, l.summary_explanation, l.attribution_json,
+                  l.published_at, l.created_at, t.name as teacher_name,
                   p.status as progress_status, p.explore_count, p.simulation_plays,
                   p.hotspots_viewed_json, p.time_spent_seconds, p.completed_at
                   FROM learning3d_lessons l
@@ -441,9 +730,7 @@ class Learning3d
 
     public function getStudentProgress(int $lessonId, int $studentId)
     {
-        $stmt = $this->conn->prepare(
-            "SELECT * FROM learning3d_progress WHERE lesson_id = :lid AND student_id = :sid LIMIT 1"
-        );
+        $stmt = $this->conn->prepare("SELECT * FROM learning3d_progress WHERE lesson_id = :lid AND student_id = :sid LIMIT 1");
         $stmt->bindValue(':lid', $lessonId);
         $stmt->bindValue(':sid', $studentId);
         $stmt->execute();
@@ -456,9 +743,7 @@ class Learning3d
         $hotspotsViewed = [];
         if ($existing && !empty($existing['hotspots_viewed_json'])) {
             $decoded = json_decode($existing['hotspots_viewed_json'], true);
-            if (is_array($decoded)) {
-                $hotspotsViewed = $decoded;
-            }
+            if (is_array($decoded)) $hotspotsViewed = $decoded;
         }
         if (!empty($event['hotspot_id']) && !in_array((string) $event['hotspot_id'], $hotspotsViewed, true)) {
             $hotspotsViewed[] = (string) $event['hotspot_id'];
@@ -556,5 +841,37 @@ class Learning3d
         $stmt->bindValue(':lid_a', $lessonId);
         $stmt->execute();
         return $stmt->fetchAll();
+    }
+
+    // ---- Sketchfab Teacher OAuth Token Storage (Never Exposed Publicly) ----
+
+    public function getSketchfabToken(int $teacherId)
+    {
+        $stmt = $this->conn->prepare("SELECT * FROM learning3d_oauth_tokens WHERE teacher_id = :tid AND provider = 'sketchfab' LIMIT 1");
+        $stmt->bindValue(':tid', $teacherId);
+        $stmt->execute();
+        return $stmt->fetch();
+    }
+
+    public function saveSketchfabToken(int $teacherId, string $accessToken, string $username = '', ?string $refreshToken = null, ?int $expiresAt = null): bool
+    {
+        $stmt = $this->conn->prepare(
+            "INSERT OR REPLACE INTO learning3d_oauth_tokens
+             (teacher_id, provider, access_token, refresh_token, expires_at, account_username, updated_at)
+             VALUES (:tid, 'sketchfab', :tok, :rtok, :exp, :uname, CURRENT_TIMESTAMP)"
+        );
+        $stmt->bindValue(':tid', $teacherId);
+        $stmt->bindValue(':tok', $accessToken);
+        $stmt->bindValue(':rtok', $refreshToken);
+        $stmt->bindValue(':exp', $expiresAt);
+        $stmt->bindValue(':uname', $username);
+        return $stmt->execute();
+    }
+
+    public function deleteSketchfabToken(int $teacherId): bool
+    {
+        $stmt = $this->conn->prepare("DELETE FROM learning3d_oauth_tokens WHERE teacher_id = :tid AND provider = 'sketchfab'");
+        $stmt->bindValue(':tid', $teacherId);
+        return $stmt->execute();
     }
 }

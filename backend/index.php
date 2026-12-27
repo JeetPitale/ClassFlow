@@ -374,6 +374,22 @@ elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/
     Learning3dController::confirmAndRegenerate($m[1]);
 elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/upload-model$/', $uri, $m))
     Learning3dController::uploadCustomModel($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/sketchfab\/search$/', $uri, $m))
+    Learning3dController::searchSketchfabCandidates($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/import-sketchfab$/', $uri, $m))
+    Learning3dController::importSketchfabCandidate($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/assets\/rollback$/', $uri, $m))
+    Learning3dController::rollbackAsset($m[1]);
+elseif ($method === 'GET' && $uri === '/api/3d-learning/sketchfab/status')
+    Learning3dController::sketchfabStatus();
+elseif ($method === 'GET' && $uri === '/api/3d-learning/sketchfab/auth-url')
+    Learning3dController::sketchfabAuthUrl();
+elseif ($method === 'GET' && $uri === '/api/3d-learning/sketchfab/callback')
+    Learning3dController::sketchfabCallback();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/sketchfab/token')
+    Learning3dController::saveSketchfabManualToken();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/sketchfab/disconnect')
+    Learning3dController::disconnectSketchfab();
 elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/publish$/', $uri, $m))
     Learning3dController::publish($m[1]);
 elseif ($method === 'GET' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/assets\/(\d+)$/', $uri, $m))

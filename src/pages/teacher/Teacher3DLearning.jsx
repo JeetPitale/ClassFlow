@@ -49,16 +49,22 @@ import {
   CheckCircle2,
   Cpu,
   Edit2,
+  ExternalLink,
   Eye,
   FileUp,
+  History,
   Info,
+  KeyRound,
   Layers,
   Loader2,
   Plus,
   RefreshCw,
+  Search,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
+  Unlink,
   Upload,
   Users,
 } from 'lucide-react';
@@ -77,10 +83,10 @@ const CATEGORIES = [
 ];
 
 const GENERATION_STEPS = [
-  'Validating image formats & decoding visual features',
-  'Running semantic object recognition',
-  'Synthesizing 3D scene geometry & working-principle simulation',
-  'Saving private educational draft',
+  'Validating object name, variant metadata & photo features',
+  'Running dual name + visual signature & conflict check',
+  'Querying Sketchfab 3D repository & procedural blueprints',
+  'Binding interactive simulation & saving private draft',
 ];
 
 export default function Teacher3DLearning() {
@@ -89,8 +95,22 @@ export default function Teacher3DLearning() {
   const [loading, setLoading] = useState(true);
   const [studentsList, setStudentsList] = useState([]);
 
-  // Upload & Auto-Generate Modal
+  // Sketchfab OAuth Authorization Status
+  const [sfStatus, setSfStatus] = useState({
+    oauth_app_configured: false,
+    connected: false,
+    account_username: '',
+  });
+  const [sfConnectOpen, setSfConnectOpen] = useState(false);
+  const [sfManualToken, setSfManualToken] = useState('');
+  const [connectingSf, setConnectingSf] = useState(false);
+
+  // Upload & Auto-Generate Modal (Requires BOTH object_name + photo)
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadObjectName, setUploadObjectName] = useState('');
+  const [uploadManufacturer, setUploadManufacturer] = useState('');
+  const [uploadModelNumber, setUploadModelNumber] = useState('');
+  const [uploadBoardVersion, setUploadBoardVersion] = useState('');
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [filePreviews, setFilePreviews] = useState([]);
   const [uploadSemester, setUploadSemester] = useState('1');
@@ -103,11 +123,22 @@ export default function Teacher3DLearning() {
   const [activeLesson, setActiveLesson] = useState(null);
   const [studioTab, setStudioTab] = useState('preview');
   const [loadingLesson, setLoadingLesson] = useState(false);
+  const [primaryPhotoUrl, setPrimaryPhotoUrl] = useState(null);
 
   // Confirm / Correct Recognition State
   const [confirmName, setConfirmName] = useState('');
   const [confirmCategory, setConfirmCategory] = useState('');
+  const [confirmManufacturer, setConfirmManufacturer] = useState('');
+  const [confirmModelNumber, setConfirmModelNumber] = useState('');
+  const [confirmBoardVersion, setConfirmBoardVersion] = useState('');
   const [confirming, setConfirming] = useState(false);
+
+  // Sketchfab Search, Preview, Import & Rollback State
+  const [sfSearchQuery, setSfSearchQuery] = useState('');
+  const [searchingSf, setSearchingSf] = useState(false);
+  const [importingUid, setImportingUid] = useState(null);
+  const [previewEmbedUid, setPreviewEmbedUid] = useState(null);
+  const [rollingBackAssetId, setRollingBackAssetId] = useState(null);
 
   // Editable Fields State
   const [editForm, setEditForm] = useState(null);
@@ -158,10 +189,34 @@ export default function Teacher3DLearning() {
     }
   }, []);
 
+  const fetchSketchfabStatus = useCallback(async () => {
+    try {
+      const res = await learning3dAPI.getSketchfabStatus();
+      if (res.data?.data) {
+        setSfStatus(res.data.data);
+      }
+    } catch {
+      // Silent optional status check
+    }
+  }, []);
+
   useEffect(() => {
     fetchLessons();
     fetchStudents();
-  }, [fetchLessons, fetchStudents]);
+    fetchSketchfabStatus();
+  }, [fetchLessons, fetchStudents, fetchSketchfabStatus]);
+
+  useEffect(() => {
+    const onMessage = (event) => {
+      if (event?.data?.type === 'classflow_sketchfab_connected') {
+        toast.success(`Connected Sketchfab account (${event.data.username || 'verified'})`);
+        setSfConnectOpen(false);
+        fetchSketchfabStatus();
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [fetchSketchfabStatus]);
 
   // Cleanup thumbnail object URLs
   useEffect(() => {
@@ -170,14 +225,53 @@ export default function Teacher3DLearning() {
     };
   }, [filePreviews]);
 
+  // Load primary reference photo cleanly inside Studio for side-by-side candidate review
+  useEffect(() => {
+    let active = true;
+    let objectUrl = null;
+    const loadRefPhoto = async () => {
+      const srcAsset = (activeLesson?.assets || []).find((a) => a.asset_kind === 'source_photo');
+      if (!activeLesson?.id || !srcAsset) {
+        setPrimaryPhotoUrl(null);
+        return;
+      }
+      try {
+        const url = await learning3dAPI.fetchProtectedAssetBlobUrl(activeLesson.id, srcAsset.id);
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setPrimaryPhotoUrl(url);
+      } catch {
+        if (active) setPrimaryPhotoUrl(null);
+      }
+    };
+    loadRefPhoto();
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [activeLesson?.id, activeLesson?.assets]);
+
   const hydrateStudioFromLesson = useCallback((lessonData) => {
     setActiveLesson(lessonData);
     setConfirmName(lessonData.object_name || '');
     setConfirmCategory(lessonData.object_category || 'general_conceptual');
+    setConfirmManufacturer(lessonData.manufacturer || '');
+    setConfirmModelNumber(lessonData.model_number || '');
+    setConfirmBoardVersion(lessonData.board_version || '');
+    setSfSearchQuery(
+      [lessonData.object_name, lessonData.manufacturer, lessonData.model_number].filter(Boolean).join(' ')
+    );
+    setPreviewEmbedUid(null);
     setEditForm({
       title: lessonData.title || '',
       subject: lessonData.subject || '',
       object_name: lessonData.object_name || '',
+      manufacturer: lessonData.manufacturer || '',
+      model_number: lessonData.model_number || '',
+      board_version: lessonData.board_version || '',
       summary_explanation: lessonData.summary_explanation || '',
       working_principle: lessonData.working_principle || '',
       approximation_note: lessonData.approximation_note || '',
@@ -235,8 +329,13 @@ export default function Teacher3DLearning() {
 
   const handleGenerate = async (e) => {
     e.preventDefault();
+    const trimmedName = uploadObjectName.trim();
+    if (trimmedName.length < 2) {
+      setGenError('Please enter the exact object or component name along with its reference photo.');
+      return;
+    }
     if (selectedFiles.length === 0) {
-      setGenError('Please upload at least one photograph (JPG, PNG, or WebP).');
+      setGenError('Please upload at least one reference photograph (JPG, PNG, or WebP).');
       return;
     }
 
@@ -249,6 +348,10 @@ export default function Teacher3DLearning() {
       setGenStepIdx(1);
 
       const fd = new FormData();
+      fd.append('object_name', trimmedName);
+      if (uploadManufacturer.trim()) fd.append('manufacturer', uploadManufacturer.trim());
+      if (uploadModelNumber.trim()) fd.append('model_number', uploadModelNumber.trim());
+      if (uploadBoardVersion.trim()) fd.append('board_version', uploadBoardVersion.trim());
       selectedFiles.forEach((f) => fd.append('photos[]', f));
       fd.append('semester', uploadSemester);
       fd.append('hint', uploadHint.trim());
@@ -265,19 +368,31 @@ export default function Teacher3DLearning() {
       const created = res.data?.data;
       if (!created) throw new Error('Pipeline did not return a lesson draft.');
 
-      toast.success(
-        created.recognition_status === 'needs_confirmation'
-          ? 'Draft created — confirmation recommended before publishing.'
-          : 'Interactive 3D lesson draft generated!'
-      );
+      if (created.recognition_status === 'conflict_confirmation_required') {
+        toast.warning(`Name vs photo mismatch flagged for "${created.object_name}" — please confirm the exact variant.`);
+      } else if (created.recognition_status === 'needs_confirmation') {
+        toast.info('Draft created — please confirm variant and inspect 3D candidates before publishing.');
+      } else {
+        toast.success('Interactive 3D lesson draft generated!');
+      }
 
       setUploadOpen(false);
+      setUploadObjectName('');
+      setUploadManufacturer('');
+      setUploadModelNumber('');
+      setUploadBoardVersion('');
       setSelectedFiles([]);
       setFilePreviews([]);
       setUploadHint('');
       await fetchLessons();
       hydrateStudioFromLesson(created);
-      setStudioTab(created.recognition_status === 'needs_confirmation' ? 'edit' : 'preview');
+      setStudioTab(
+        created.recognition_status === 'conflict_confirmation_required'
+          ? 'preview'
+          : created.candidate_assets?.length
+            ? 'assets'
+            : 'preview'
+      );
     } catch (error) {
       const msg = error?.response?.data?.message || error?.message || '3D generation failed.';
       setGenError(msg);
@@ -287,11 +402,11 @@ export default function Teacher3DLearning() {
     }
   };
 
-  const handleConfirmObject = async (overrideName = null, overrideCategory = null) => {
+  const handleConfirmObject = async (overrideName = null, overrideCategory = null, overrideConflict = true) => {
     if (!activeLesson) return;
     const objName = (overrideName ?? confirmName).trim();
     if (!objName) {
-      toast.error('Please enter the object name to regenerate the 3D scene.');
+      toast.error('Please enter the exact object or variant name to regenerate the 3D scene.');
       return;
     }
     setConfirming(true);
@@ -299,7 +414,11 @@ export default function Teacher3DLearning() {
       const res = await learning3dAPI.confirmAndRegenerate(activeLesson.id, {
         object_name: objName,
         object_category: overrideCategory ?? confirmCategory,
+        manufacturer: confirmManufacturer.trim(),
+        model_number: confirmModelNumber.trim(),
+        board_version: confirmBoardVersion.trim(),
         teacher_hint: activeLesson.teacher_hint || '',
+        override_conflict: overrideConflict,
       });
       const updated = res.data?.data;
       if (updated) {
@@ -311,6 +430,118 @@ export default function Teacher3DLearning() {
       toast.error(error?.response?.data?.message || 'Failed to regenerate 3D lesson.');
     } finally {
       setConfirming(false);
+    }
+  };
+
+  const handleConnectSketchfabOAuth = async () => {
+    if (!sfStatus.oauth_app_configured) {
+      setSfConnectOpen(true);
+      return;
+    }
+    setConnectingSf(true);
+    try {
+      const res = await learning3dAPI.getSketchfabAuthUrl();
+      const url = res.data?.data?.authorize_url;
+      if (!url) throw new Error('Authorization URL unavailable');
+      window.open(url, 'sketchfab_oauth', 'width=640,height=740');
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'OAuth redirect unavailable — authorize with token below.');
+      setSfConnectOpen(true);
+    } finally {
+      setConnectingSf(false);
+    }
+  };
+
+  const handleSaveSketchfabManualToken = async (e) => {
+    e.preventDefault();
+    if (!sfManualToken.trim()) {
+      toast.error('Please paste your Sketchfab OAuth / API Bearer token.');
+      return;
+    }
+    setConnectingSf(true);
+    try {
+      const res = await learning3dAPI.saveSketchfabToken({ access_token: sfManualToken.trim() });
+      const info = res.data?.data;
+      setSfStatus((prev) => ({
+        ...prev,
+        connected: true,
+        account_username: info?.account_username || 'verified',
+      }));
+      setSfManualToken('');
+      setSfConnectOpen(false);
+      toast.success(`Connected Sketchfab as @${info?.account_username || 'account'}`);
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Invalid Sketchfab token.');
+    } finally {
+      setConnectingSf(false);
+    }
+  };
+
+  const handleDisconnectSketchfab = async () => {
+    try {
+      await learning3dAPI.disconnectSketchfab();
+      setSfStatus((prev) => ({ ...prev, connected: false, account_username: '' }));
+      toast.success('Sketchfab authorization removed.');
+    } catch {
+      toast.error('Failed to disconnect Sketchfab.');
+    }
+  };
+
+  const handleSearchSketchfab = async (e) => {
+    e?.preventDefault();
+    if (!activeLesson) return;
+    setSearchingSf(true);
+    try {
+      const res = await learning3dAPI.searchSketchfab(activeLesson.id, { query: sfSearchQuery.trim() });
+      const cands = res.data?.data?.candidates || [];
+      setActiveLesson((prev) => (prev ? { ...prev, candidate_assets: cands } : prev));
+      toast.success(`Found ${cands.length} license-compatible Sketchfab candidate(s).`);
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Sketchfab search failed.');
+    } finally {
+      setSearchingSf(false);
+    }
+  };
+
+  const handleImportSketchfab = async (uid) => {
+    if (!activeLesson) return;
+    if (!sfStatus.connected) {
+      setSfConnectOpen(true);
+      toast.info('Please authorize Sketchfab first to use the official Download API.');
+      return;
+    }
+    setImportingUid(uid);
+    try {
+      const res = await learning3dAPI.importSketchfab(activeLesson.id, { uid });
+      if (res.data?.data) {
+        hydrateStudioFromLesson(res.data.data);
+        toast.success('Imported verified glTF/GLB asset! Previous version preserved for rollback.');
+        setStudioTab('preview');
+        await fetchLessons();
+      }
+    } catch (error) {
+      const msg = error?.response?.data?.message || 'Failed to import Sketchfab model.';
+      toast.error(msg);
+      if (error?.response?.status === 401) setSfConnectOpen(true);
+    } finally {
+      setImportingUid(null);
+    }
+  };
+
+  const handleRollbackAsset = async (assetId = 'procedural') => {
+    if (!activeLesson) return;
+    setRollingBackAssetId(assetId);
+    try {
+      const res = await learning3dAPI.rollbackAsset(activeLesson.id, { asset_id: assetId });
+      if (res.data?.data) {
+        hydrateStudioFromLesson(res.data.data);
+        toast.success('3D model asset version restored.');
+        await fetchLessons();
+      }
+    } catch (error) {
+      toast.error(error?.response?.data?.message || 'Failed to roll back 3D model asset.');
+    } finally {
+      setRollingBackAssetId(null);
     }
   };
 
@@ -326,6 +557,9 @@ export default function Teacher3DLearning() {
         title: editForm.title.trim(),
         subject: editForm.subject.trim() || 'STEM',
         object_name: editForm.object_name.trim() || activeLesson.object_name,
+        manufacturer: editForm.manufacturer?.trim() || '',
+        model_number: editForm.model_number?.trim() || '',
+        board_version: editForm.board_version?.trim() || '',
         summary_explanation: editForm.summary_explanation,
         working_principle: editForm.working_principle,
         approximation_note: editForm.approximation_note,
@@ -388,6 +622,9 @@ export default function Teacher3DLearning() {
           title: editForm.title.trim(),
           subject: editForm.subject.trim() || 'STEM',
           object_name: editForm.object_name.trim() || activeLesson.object_name,
+          manufacturer: editForm.manufacturer?.trim() || '',
+          model_number: editForm.model_number?.trim() || '',
+          board_version: editForm.board_version?.trim() || '',
           summary_explanation: editForm.summary_explanation,
           working_principle: editForm.working_principle,
           approximation_note: editForm.approximation_note,
@@ -467,11 +704,16 @@ export default function Teacher3DLearning() {
 
   // ---- Draft / Lesson Review Studio View ----
   if (activeLesson && editForm) {
+    const isConflict = activeLesson.recognition_status === 'conflict_confirmation_required';
     const needsConfirm = activeLesson.recognition_status === 'needs_confirmation';
+    const modelAssets = (activeLesson.assets || []).filter((a) => a.asset_kind !== 'source_photo');
+    const sfCandidates = Array.isArray(activeLesson.candidate_assets) ? activeLesson.candidate_assets : [];
+    const sortedModelVersions = [...modelAssets].sort((a, b) => (b.asset_version || 0) - (a.asset_version || 0));
+
     return (
       <div className="space-y-5 animate-fade-in">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="ghost" onClick={() => setActiveLesson(null)} className="gap-1.5">
               <ArrowLeft className="w-4 h-4" />
               All 3D Lessons
@@ -482,9 +724,26 @@ export default function Teacher3DLearning() {
             <Badge variant="outline">
               Confidence: {Math.round((activeLesson.recognition_confidence || 0) * 100)}%
             </Badge>
+            <Badge variant="outline">
+              Asset v{activeLesson.active_asset_version || 1}
+            </Badge>
+            {activeLesson.audit_status === 'needs_review' && (
+              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                Audit Review Suggested
+              </Badge>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setSfConnectOpen(true)}
+              className="gap-1.5"
+            >
+              <KeyRound className="w-3.5 h-3.5" />
+              {sfStatus.connected ? `Sketchfab: @${sfStatus.account_username || 'Connected'}` : 'Connect Sketchfab'}
+            </Button>
             {activeLesson.status === 'published' && (
               <Button variant="outline" size="sm" onClick={() => openProgressReport(activeLesson)} className="gap-1.5">
                 <BarChart3 className="w-4 h-4" />
@@ -502,42 +761,71 @@ export default function Teacher3DLearning() {
           </div>
         </div>
 
-        {/* Honest Recognition Confirmation / Correction Banner */}
-        <Card className={needsConfirm ? 'border-amber-500/60 bg-amber-500/5' : 'border-border'}>
+        {/* Name-vs-Photo Conflict / Variant Verification / Audit Banner */}
+        <Card
+          className={
+            isConflict
+              ? 'border-destructive/60 bg-destructive/5'
+              : needsConfirm || activeLesson.audit_status === 'needs_review'
+                ? 'border-amber-500/60 bg-amber-500/5'
+                : 'border-border'
+          }
+        >
           <CardContent className="p-4 space-y-3">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  {needsConfirm ? (
-                    <AlertTriangle className="w-4 h-4 text-amber-600" />
+                  {isConflict || needsConfirm ? (
+                    <AlertTriangle className={`w-4 h-4 ${isConflict ? 'text-destructive' : 'text-amber-600'}`} />
                   ) : (
-                    <Sparkles className="w-4 h-4 text-primary" />
+                    <ShieldCheck className="w-4 h-4 text-primary" />
                   )}
                   <span className="font-semibold text-sm">
-                    {needsConfirm
-                      ? 'Confirmation Required — Identification Uncertain'
-                      : `Identified Object: ${activeLesson.object_name}`}
+                    {isConflict
+                      ? 'Name vs Reference Photo Conflict Detected — Confirmation Required'
+                      : needsConfirm
+                        ? 'Variant Confirmation Recommended'
+                        : `Confirmed Object: ${activeLesson.object_name}`}
                   </span>
+                  {activeLesson.variant_key && (
+                    <Badge variant="outline" className="text-[11px] font-mono">
+                      {activeLesson.variant_key}
+                    </Badge>
+                  )}
                   <Badge variant="outline" className="text-[11px]">
                     {activeLesson.reconstruction_mode}
                   </Badge>
+                  {activeLesson.manufacturer && (
+                    <Badge variant="secondary" className="text-[11px]">
+                      {activeLesson.manufacturer} {activeLesson.model_number} {activeLesson.board_version}
+                    </Badge>
+                  )}
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {needsConfirm
-                    ? 'The uploaded view is ambiguous. Confirm one of the candidate matches or enter ANY educational object name below to regenerate an accurate 3D model and working-principle simulation.'
-                    : 'Not the exact object you photographed? Correct the object name below to re-synthesize the 3D scene and working simulation.'}
+                  {isConflict
+                    ? activeLesson.generation_error ||
+                      'Your entered object name and the visual signature of the uploaded photo disagree. Choose the intended variant below before publishing.'
+                    : activeLesson.audit_status === 'needs_review' && activeLesson.audit_notes
+                      ? activeLesson.audit_notes
+                      : 'Specify an exact variant, manufacturer, or board revision below at any time to re-resolve Sketchfab candidates and working simulations.'}
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Input
                   value={confirmName}
                   onChange={(e) => setConfirmName(e.target.value)}
-                  placeholder="Enter exact object name..."
-                  className="sm:w-56 h-9"
+                  placeholder="Exact object & variant name..."
+                  className="sm:w-52 h-9"
+                />
+                <Input
+                  value={confirmModelNumber}
+                  onChange={(e) => setConfirmModelNumber(e.target.value)}
+                  placeholder="Model # (optional)"
+                  className="w-32 h-9"
                 />
                 <Select value={confirmCategory} onValueChange={setConfirmCategory}>
-                  <SelectTrigger className="sm:w-48 h-9">
+                  <SelectTrigger className="sm:w-44 h-9">
                     <SelectValue placeholder="Domain" />
                   </SelectTrigger>
                   <SelectContent>
@@ -550,7 +838,7 @@ export default function Teacher3DLearning() {
                 </Select>
                 <Button
                   size="sm"
-                  onClick={() => handleConfirmObject()}
+                  onClick={() => handleConfirmObject(null, null, true)}
                   disabled={confirming}
                   className="gap-1.5 h-9"
                 >
@@ -560,23 +848,29 @@ export default function Teacher3DLearning() {
               </div>
             </div>
 
-            {Array.isArray(activeLesson.candidates) && activeLesson.candidates.length > 0 && needsConfirm && (
+            {Array.isArray(activeLesson.candidates) && activeLesson.candidates.length > 0 && (isConflict || needsConfirm) && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="text-xs text-muted-foreground">Visual candidates:</span>
+                <span className="text-xs font-medium text-foreground">
+                  {isConflict ? 'Resolve mismatch — use:' : 'Suggested variants:'}
+                </span>
                 {activeLesson.candidates.map((c, idx) => (
                   <Button
                     key={idx}
                     type="button"
                     size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
+                    variant={c.source === 'photo_visual_signature' ? 'default' : 'outline'}
+                    className="h-7 text-xs gap-1.5"
+                    disabled={confirming}
                     onClick={() => {
                       setConfirmName(c.name);
                       setConfirmCategory(c.category);
-                      handleConfirmObject(c.name, c.category);
+                      handleConfirmObject(c.name, c.category, true);
                     }}
                   >
-                    {c.name} ({Math.round(c.confidence * 100)}%)
+                    <span>{c.name}</span>
+                    <span className="opacity-75">
+                      ({c.source === 'photo_visual_signature' ? 'Detected in Photo' : 'Entered Name'} • {Math.round((c.confidence || 0.5) * 100)}%)
+                    </span>
                   </Button>
                 ))}
               </div>
@@ -586,10 +880,19 @@ export default function Teacher3DLearning() {
 
         {/* Studio Workspace Tabs */}
         <Tabs value={studioTab} onValueChange={setStudioTab}>
-          <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-3">
+          <TabsList className="grid w-full sm:w-auto sm:inline-grid grid-cols-4">
             <TabsTrigger value="preview" className="gap-1.5">
               <Eye className="w-4 h-4" />
               Preview 3D Lab
+            </TabsTrigger>
+            <TabsTrigger value="assets" className="gap-1.5">
+              <Layers className="w-4 h-4" />
+              Assets &amp; Sketchfab
+              {sfCandidates.length > 0 && (
+                <Badge variant="secondary" className="ml-1 text-[10px] px-1.5 py-0">
+                  {sfCandidates.length}
+                </Badge>
+              )}
             </TabsTrigger>
             <TabsTrigger value="edit" className="gap-1.5">
               <Edit2 className="w-4 h-4" />
@@ -604,6 +907,310 @@ export default function Teacher3DLearning() {
           {/* 1. Preview Tab */}
           <TabsContent value="preview" className="mt-4">
             <LessonViewer lesson={activeLesson} isStudent={false} />
+          </TabsContent>
+
+          {/* 2. Asset Resolver, Sketchfab OAuth & Version Rollback Tab */}
+          <TabsContent value="assets" className="mt-4 space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Left Column: Teacher Photo + OAuth Connection + Version History */}
+              <div className="lg:col-span-4 space-y-5">
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <ShieldCheck className="w-4 h-4 text-primary" />
+                      Uploaded Reference View
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Private to your workspace (never sent to Sketchfab search — only text descriptors are queried).
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {primaryPhotoUrl ? (
+                      <div className="rounded-lg border border-border overflow-hidden bg-muted/20">
+                        <img
+                          src={primaryPhotoUrl}
+                          alt={activeLesson.object_name}
+                          className="w-full max-h-56 object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-xs text-muted-foreground py-4 text-center">No uploaded photo preview available.</p>
+                    )}
+                    <div className="text-xs text-muted-foreground space-y-0.5 pt-1">
+                      <p><strong>Entered Name:</strong> {activeLesson.object_name}</p>
+                      {(activeLesson.manufacturer || activeLesson.model_number || activeLesson.board_version) && (
+                        <p>
+                          <strong>Details:</strong>{' '}
+                          {[activeLesson.manufacturer, activeLesson.model_number, activeLesson.board_version]
+                            .filter(Boolean)
+                            .join(' • ')}
+                        </p>
+                      )}
+                    </div>
+                  </CardContent>
+                </Card>
+
+                {/* Sketchfab OAuth Status Card */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm flex items-center justify-between">
+                      <span className="flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-primary" />
+                        Sketchfab Official API
+                      </span>
+                      <Badge variant={sfStatus.connected ? 'default' : 'secondary'}>
+                        {sfStatus.connected ? 'Connected' : 'Not Connected'}
+                      </Badge>
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Public candidate search works automatically. Official Sketchfab OAuth authorization is required to download &amp; import verified glTF/GLB assets.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-2">
+                    {sfStatus.connected ? (
+                      <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+                        <span>Authorized as <strong>@{sfStatus.account_username || 'user'}</strong></span>
+                        <Button size="sm" variant="ghost" className="h-7 px-2 text-destructive gap-1" onClick={handleDisconnectSketchfab}>
+                          <Unlink className="w-3.5 h-3.5" />
+                          Disconnect
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button size="sm" className="w-full gap-1.5" onClick={handleConnectSketchfabOAuth} disabled={connectingSf}>
+                        {connectingSf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+                        Connect Sketchfab OAuth
+                      </Button>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* Version History & Rollback Card */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <History className="w-4 h-4 text-primary" />
+                      Model Asset Versions &amp; Rollback
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Replaced models remain archived for non-destructive rollback without resetting student progress.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-xs bg-muted/20">
+                      <div>
+                        <p className="font-semibold">Built-in Procedural Blueprint</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Variant-matched parametric geometry + animation
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={!activeLesson.active_model_asset_id ? 'secondary' : 'outline'}
+                        className="h-7 text-xs"
+                        disabled={!activeLesson.active_model_asset_id || rollingBackAssetId === 'procedural'}
+                        onClick={() => handleRollbackAsset('procedural')}
+                      >
+                        {!activeLesson.active_model_asset_id ? 'Active' : rollingBackAssetId === 'procedural' ? 'Restoring...' : 'Use Built-in'}
+                      </Button>
+                    </div>
+
+                    {sortedModelVersions.map((v) => {
+                      const isActive = v.asset_kind === 'procedural_snapshot'
+                        ? (Boolean(v.is_active) && !activeLesson.active_model_asset_id)
+                        : (Number(activeLesson.active_model_asset_id) === v.id && Boolean(v.is_active));
+                      return (
+                        <div key={v.id} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5 text-xs">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <Badge variant={isActive ? 'default' : 'outline'} className="text-[10px]">
+                                v{v.asset_version}
+                              </Badge>
+                              <span className="font-semibold truncate">{v.original_name}</span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground truncate mt-0.5">
+                              {v.source_provider} {v.attribution?.license_label ? `• ${v.attribution.license_label}` : ''}
+                            </p>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant={isActive ? 'secondary' : 'outline'}
+                            className="h-7 text-xs shrink-0"
+                            disabled={isActive || rollingBackAssetId === v.id}
+                            onClick={() => handleRollbackAsset(v.id)}
+                          >
+                            {isActive ? 'Active' : rollingBackAssetId === v.id ? 'Restoring...' : 'Rollback'}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </CardContent>
+                </Card>
+              </div>
+
+              {/* Right Column: Sketchfab Candidate Search & Previews */}
+              <div className="lg:col-span-8 space-y-5">
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-base flex items-center gap-2">
+                      <Search className="w-4 h-4 text-primary" />
+                      Sketchfab Verified 3D Candidate Resolver
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Searches free, downloadable, adaptation-compatible licenses only (ND / NoDerivs &amp; Editorial excluded). Compare visually against your photo before importing.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <form onSubmit={handleSearchSketchfab} className="flex flex-col sm:flex-row gap-2">
+                      <Input
+                        value={sfSearchQuery}
+                        onChange={(e) => setSfSearchQuery(e.target.value)}
+                        placeholder="Search Sketchfab (e.g. IR sensor module Arduino FC-51)..."
+                        className="flex-1"
+                      />
+                      <Button type="submit" disabled={searchingSf} className="gap-1.5">
+                        {searchingSf ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                        Search Sketchfab
+                      </Button>
+                    </form>
+
+                    {sfCandidates.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-border p-6 text-center text-xs text-muted-foreground space-y-2">
+                        <p>No filtered license-compatible Sketchfab candidates cached yet for this query.</p>
+                        <p>Try refining keywords above or use our verified procedural model / manual .glb/.gltf upload below.</p>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {sfCandidates.map((cand) => {
+                          const showingEmbed = previewEmbedUid === cand.uid;
+                          const isImportingThis = importingUid === cand.uid;
+                          const alreadyActive = (activeLesson.assets || []).some(
+                            (a) => a.source_uid === cand.uid && Number(activeLesson.active_model_asset_id) === a.id
+                          );
+                          return (
+                            <Card key={cand.uid} className="overflow-hidden border-border flex flex-col justify-between">
+                              <div>
+                                <div className="bg-muted/30 border-b border-border">
+                                  {showingEmbed && cand.embed_url ? (
+                                    <iframe
+                                      title={cand.title}
+                                      src={cand.embed_url}
+                                      allow="autoplay; fullscreen; xr-spatial-tracking"
+                                      className="w-full aspect-video"
+                                    />
+                                  ) : cand.thumbnail_url ? (
+                                    <img
+                                      src={cand.thumbnail_url}
+                                      alt={cand.title}
+                                      className="w-full aspect-video object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full aspect-video flex items-center justify-center text-xs text-muted-foreground">
+                                      No preview image
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-3 space-y-2">
+                                  <div className="flex items-start justify-between gap-2">
+                                    <h4 className="font-semibold text-sm leading-snug line-clamp-2">{cand.title}</h4>
+                                    <Badge variant="outline" className="text-[10px] shrink-0">
+                                      {cand.match_score}% match
+                                    </Badge>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    <span>
+                                      by{' '}
+                                      <a href={cand.author_url} target="_blank" rel="noreferrer" className="text-primary underline">
+                                        {cand.author_name}
+                                      </a>
+                                    </span>
+                                    <span>•</span>
+                                    <Badge variant="secondary" className="text-[10px]">
+                                      {cand.license_label}
+                                    </Badge>
+                                  </div>
+                                  {cand.match_reasons?.length > 0 && (
+                                    <p className="text-[11px] text-muted-foreground line-clamp-2">
+                                      {cand.match_reasons.join(' • ')}
+                                    </p>
+                                  )}
+                                  {cand.conflict_warning && (
+                                    <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                                      {cand.conflict_warning}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="p-3 pt-0 flex flex-wrap gap-2">
+                                {cand.embed_url && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-8 text-xs gap-1"
+                                    onClick={() => setPreviewEmbedUid(showingEmbed ? null : cand.uid)}
+                                  >
+                                    <Eye className="w-3.5 h-3.5" />
+                                    {showingEmbed ? 'Show Thumbnail' : 'Preview 3D'}
+                                  </Button>
+                                )}
+                                {cand.viewer_url && (
+                                  <Button asChild size="sm" variant="ghost" className="h-8 text-xs gap-1 px-2">
+                                    <a href={cand.viewer_url} target="_blank" rel="noreferrer">
+                                      <ExternalLink className="w-3.5 h-3.5" />
+                                    </a>
+                                  </Button>
+                                )}
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  className="h-8 text-xs flex-1 gap-1"
+                                  disabled={alreadyActive || Boolean(importingUid)}
+                                  onClick={() => handleImportSketchfab(cand.uid)}
+                                >
+                                  {isImportingThis ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  {alreadyActive ? 'Active Asset' : isImportingThis ? 'Importing glTF...' : 'Import via Sketchfab API'}
+                                </Button>
+                              </div>
+                            </Card>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+
+                {/* Manual .GLB / .GLTF Fallback */}
+                <Card>
+                  <CardHeader className="pb-3">
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      <FileUp className="w-4 h-4 text-primary" />
+                      Custom 3D Model Upload (Direct Fallback)
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Attach your own verified .glb or .gltf file as a versioned asset while retaining all simulation controls and rollback history.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <label className="flex items-center justify-center gap-2 border border-dashed border-border rounded-lg p-4 cursor-pointer hover:bg-muted/30 transition-colors text-xs font-medium">
+                      {uploadingGlb ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4 text-primary" />}
+                      <span>{uploadingGlb ? 'Uploading versioned model...' : 'Select .glb or .gltf file (max 15 MB)'}</span>
+                      <input
+                        type="file"
+                        accept=".glb,.gltf"
+                        className="hidden"
+                        onChange={handleUploadCustomGlb}
+                        disabled={uploadingGlb}
+                      />
+                    </label>
+                  </CardContent>
+                </Card>
+              </div>
+            </div>
           </TabsContent>
 
           {/* 2. Edit Draft & Hotspots Tab */}
@@ -630,6 +1237,23 @@ export default function Teacher3DLearning() {
                       <Input
                         value={editForm.subject}
                         onChange={(e) => setEditForm({ ...editForm, subject: e.target.value })}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <Input
+                        placeholder="Manufacturer"
+                        value={editForm.manufacturer}
+                        onChange={(e) => setEditForm({ ...editForm, manufacturer: e.target.value })}
+                      />
+                      <Input
+                        placeholder="Model #"
+                        value={editForm.model_number}
+                        onChange={(e) => setEditForm({ ...editForm, model_number: e.target.value })}
+                      />
+                      <Input
+                        placeholder="Board / Ver."
+                        value={editForm.board_version}
+                        onChange={(e) => setEditForm({ ...editForm, board_version: e.target.value })}
                       />
                     </div>
                   </div>
@@ -896,12 +1520,18 @@ export default function Teacher3DLearning() {
     <div className="space-y-6 animate-fade-in">
       <PageHeader
         title="3D Learning Lab"
-        description="Convert educational photographs into interactive 3D models with live working-principle simulations."
+        description="Convert verified educational object names + photographs into accurate interactive 3D models and simulations."
         action={
-          <Button onClick={() => setUploadOpen(true)} className="gap-2">
-            <Plus className="w-4 h-4" />
-            Upload Photo → Generate 3D Lesson
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={() => setSfConnectOpen(true)} className="gap-2">
+              <KeyRound className="w-4 h-4" />
+              {sfStatus.connected ? `Sketchfab: @${sfStatus.account_username || 'Connected'}` : 'Connect Sketchfab'}
+            </Button>
+            <Button onClick={() => setUploadOpen(true)} className="gap-2">
+              <Plus className="w-4 h-4" />
+              Upload Photo → Generate 3D Lesson
+            </Button>
+          </div>
         }
       />
 
@@ -909,19 +1539,16 @@ export default function Teacher3DLearning() {
       {capabilities && (
         <Alert className="border-border bg-muted/25">
           <Cpu className="h-4 w-4 text-primary" />
-          <AlertTitle className="text-xs font-semibold">Generation Pipeline Capabilities</AlertTitle>
+          <AlertTitle className="text-xs font-semibold">Asset-First 3D Resolution &amp; Generation Capabilities</AlertTitle>
           <AlertDescription className="text-xs text-muted-foreground flex flex-wrap gap-x-4 gap-y-1">
             <span>
-              <strong>Object Recognition:</strong>{' '}
-              {capabilities.cloud_vision_available
-                ? `Cloud Vision (${capabilities.cloud_vision_provider}) + Local Visual Pipeline`
-                : 'Built-in Visual Pixel & Semantic Pipeline (Zero-key mode; optional Vision API supported)'}
+              <strong>Dual Identification:</strong> Teacher Object Name + Local Photo Visual Signature + Conflict Detection
             </span>
             <span>
-              <strong>3D Reconstruction:</strong>{' '}
-              {capabilities.image_to_3d_available
-                ? `${capabilities.image_to_3d_provider} + Procedural Blueprints`
-                : 'Procedural STEM Blueprints + Domain Semantic Synthesizer + Manual .glb/.gltf upload'}
+              <strong>3D Asset Resolver:</strong>{' '}
+              {sfStatus.connected
+                ? `Sketchfab Official OAuth Connected (@${sfStatus.account_username || 'user'}) + Verified Procedural Blueprints + Custom .glb/.gltf`
+                : 'Sketchfab Public Candidate Search (Authorize OAuth to import) + Verified Procedural Blueprints + Custom .glb/.gltf'}
             </span>
           </AlertDescription>
         </Alert>
@@ -952,7 +1579,15 @@ export default function Teacher3DLearning() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
           {lessons.map((lesson) => {
             const isPub = lesson.status === 'published';
+            const isConflict = lesson.recognition_status === 'conflict_confirmation_required';
             const needsConf = lesson.recognition_status === 'needs_confirmation';
+            const needsAudit = lesson.audit_status === 'needs_review';
+            let attr = null;
+            try {
+              attr = lesson.attribution_json ? JSON.parse(lesson.attribution_json) : null;
+            } catch {
+              attr = null;
+            }
             return (
               <Card key={lesson.id} className="flex flex-col justify-between border-border hover:shadow-md transition-shadow">
                 <CardHeader className="pb-3">
@@ -961,9 +1596,17 @@ export default function Teacher3DLearning() {
                       <Badge variant={isPub ? 'default' : 'secondary'}>
                         {isPub ? 'Published' : 'Draft'}
                       </Badge>
+                      {isConflict && (
+                        <Badge variant="destructive">Conflict</Badge>
+                      )}
                       {needsConf && (
                         <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-400">
                           Confirm ID
+                        </Badge>
+                      )}
+                      {needsAudit && (
+                        <Badge variant="outline" className="border-amber-500/40 text-amber-700 dark:text-amber-400">
+                          Audit Review
                         </Badge>
                       )}
                       <Badge variant="outline" className="text-xs">
@@ -975,13 +1618,13 @@ export default function Teacher3DLearning() {
                       </Badge>
                     </div>
                     <Badge variant="outline" className="text-xs">
-                      {Math.round((lesson.recognition_confidence || 0) * 100)}% match
+                      v{lesson.active_asset_version || 1} • {Math.round((lesson.recognition_confidence || 0) * 100)}%
                     </Badge>
                   </div>
 
                   <CardTitle className="text-lg">{lesson.title}</CardTitle>
                   <CardDescription>
-                    {lesson.subject} • Object: {lesson.object_name}
+                    {lesson.subject} • {lesson.object_name} {lesson.variant_key ? `(${lesson.variant_key})` : ''}
                   </CardDescription>
                 </CardHeader>
 
@@ -993,6 +1636,11 @@ export default function Teacher3DLearning() {
                     <span className="px-2 py-1 rounded bg-muted/40 border border-border">
                       {lesson.reconstruction_mode}
                     </span>
+                    {attr?.license_label && (
+                      <span className="px-2 py-1 rounded bg-muted/40 border border-border truncate max-w-[200px]">
+                        {attr.author_name ? `${attr.author_name} • ` : ''}{attr.license_label}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/60">
@@ -1053,8 +1701,56 @@ export default function Teacher3DLearning() {
               </Alert>
             )}
 
+            <div className="space-y-1.5">
+              <Label htmlFor="l3d-obj-name">Exact Object / Component Name *</Label>
+              <Input
+                id="l3d-obj-name"
+                value={uploadObjectName}
+                onChange={(e) => setUploadObjectName(e.target.value)}
+                placeholder="e.g. IR Obstacle Avoidance Sensor, Arduino Uno R3 SMD, HC-SR04 Ultrasonic"
+                disabled={generating}
+                required
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Both name and photo are verified together to prevent substituting unrelated sensors or board variants.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Label htmlFor="l3d-mfg" className="text-xs">Manufacturer (opt.)</Label>
+                <Input
+                  id="l3d-mfg"
+                  value={uploadManufacturer}
+                  onChange={(e) => setUploadManufacturer(e.target.value)}
+                  placeholder="e.g. Arduino, MH, Elegoo"
+                  disabled={generating}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="l3d-model-num" className="text-xs">Model / IC # (opt.)</Label>
+                <Input
+                  id="l3d-model-num"
+                  value={uploadModelNumber}
+                  onChange={(e) => setUploadModelNumber(e.target.value)}
+                  placeholder="e.g. FC-51, LM393, CH340"
+                  disabled={generating}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="l3d-board-ver" className="text-xs">Version / Rev (opt.)</Label>
+                <Input
+                  id="l3d-board-ver"
+                  value={uploadBoardVersion}
+                  onChange={(e) => setUploadBoardVersion(e.target.value)}
+                  placeholder="e.g. R3 SMD, v1.2"
+                  disabled={generating}
+                />
+              </div>
+            </div>
+
             <div className="space-y-2">
-              <Label>Upload Object Photo(s) * (JPG, PNG, WebP)</Label>
+              <Label>Upload Reference Photo(s) * (JPG, PNG, WebP)</Label>
               <label className="flex flex-col items-center justify-center border-2 border-dashed border-border rounded-xl p-6 cursor-pointer hover:bg-muted/30 transition-colors text-center">
                 <Upload className="w-8 h-8 text-primary mb-2" />
                 <p className="text-sm font-medium">
@@ -1128,9 +1824,78 @@ export default function Teacher3DLearning() {
               <Button type="button" variant="outline" onClick={() => setUploadOpen(false)} disabled={generating}>
                 Cancel
               </Button>
-              <Button type="submit" disabled={generating || selectedFiles.length === 0} className="gap-2">
+              <Button
+                type="submit"
+                disabled={generating || selectedFiles.length === 0 || uploadObjectName.trim().length < 2}
+                className="gap-2"
+              >
                 {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                {generating ? 'Generating 3D Lesson...' : 'Generate 3D Lesson'}
+                {generating ? 'Verifying & Generating 3D...' : 'Generate 3D Lesson'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Sketchfab Official OAuth / Bearer Token Connection Dialog */}
+      <Dialog open={sfConnectOpen} onOpenChange={setSfConnectOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <KeyRound className="w-5 h-5 text-primary" />
+              Authorize Sketchfab Download API
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              ClassFlow uses Sketchfab&apos;s official v3 Download API strictly with teacher authorization. Public searches work without credentials; downloads require your Sketchfab OAuth or API token.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleSaveSketchfabManualToken} className="space-y-4">
+            {sfStatus.connected && (
+              <Alert>
+                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                <AlertTitle className="text-xs">Connected as @{sfStatus.account_username || 'user'}</AlertTitle>
+                <AlertDescription className="text-xs">
+                  You can import verified glTF/GLB assets directly inside Lesson Studio &rarr; Assets &amp; Sketchfab.
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {sfStatus.oauth_app_configured && (
+              <div className="space-y-2">
+                <Button type="button" className="w-full gap-2" onClick={handleConnectSketchfabOAuth} disabled={connectingSf}>
+                  <ExternalLink className="w-4 h-4" />
+                  Sign in with Sketchfab OAuth
+                </Button>
+                <p className="text-[11px] text-muted-foreground text-center">Or authorize with a Sketchfab Bearer / API token:</p>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <Label htmlFor="sf-token">Sketchfab OAuth / Personal API Token</Label>
+              <Input
+                id="sf-token"
+                type="password"
+                value={sfManualToken}
+                onChange={(e) => setSfManualToken(e.target.value)}
+                placeholder="Paste token from sketchfab.com/settings/password..."
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Stored privately on your teacher profile for Download API calls only. Never shared with students or other modules.
+              </p>
+            </div>
+
+            <DialogFooter>
+              {sfStatus.connected && (
+                <Button type="button" variant="outline" className="text-destructive" onClick={handleDisconnectSketchfab}>
+                  Disconnect
+                </Button>
+              )}
+              <Button type="button" variant="outline" onClick={() => setSfConnectOpen(false)}>
+                Close
+              </Button>
+              <Button type="submit" disabled={connectingSf || !sfManualToken.trim()}>
+                {connectingSf ? 'Verifying...' : 'Verify & Save Token'}
               </Button>
             </DialogFooter>
           </form>

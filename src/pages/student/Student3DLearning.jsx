@@ -134,10 +134,16 @@ export default function Student3DLearning() {
           {lessons.map((lesson) => {
             const status = lesson.progress_status || 'not_started';
             let hotspotsCount = 0;
+            let attr = null;
             try {
               hotspotsCount = JSON.parse(lesson.hotspots_viewed_json || '[]').length;
             } catch {
               hotspotsCount = 0;
+            }
+            try {
+              attr = lesson.attribution_json ? JSON.parse(lesson.attribution_json) : null;
+            } catch {
+              attr = null;
             }
             return (
               <Card key={lesson.id} className="flex flex-col justify-between border-border hover:shadow-md transition-shadow">
@@ -172,6 +178,11 @@ export default function Student3DLearning() {
                     {Number(lesson.is_approximation) === 1 && (
                       <span className="px-2 py-1 rounded bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/30">
                         3D Approximation
+                      </span>
+                    )}
+                    {attr?.license_label && (
+                      <span className="px-2 py-1 rounded bg-muted/40 border border-border truncate max-w-[210px]">
+                        {attr.author_name ? `${attr.author_name} • ` : ''}{attr.license_label}
                       </span>
                     )}
                     {hotspotsCount > 0 && (

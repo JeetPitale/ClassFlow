@@ -28,6 +28,7 @@ import {
   Sliders,
   Sparkles,
   Target,
+  ExternalLink,
 } from 'lucide-react';
 
 export default function LessonViewer({
@@ -373,6 +374,7 @@ export default function LessonViewer({
 
           <Scene3DCanvas
             lessonId={lesson.id}
+            assets={lesson.assets || []}
             sceneSpec={sceneSpec}
             mode={mode}
             isPlaying={isPlaying}
@@ -593,6 +595,49 @@ export default function LessonViewer({
                 </div>
               )}
 
+              {sim.mode === 'ir_obstacle_detect' && telemetry && (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="rounded-lg border bg-card p-2.5">
+                      <p className="text-[11px] text-muted-foreground">Reflected IR Signal</p>
+                      <p className="text-sm font-bold font-mono">{telemetry.reflectedPct}%</p>
+                    </div>
+                    <div className="rounded-lg border bg-card p-2.5">
+                      <p className="text-[11px] text-muted-foreground">LM393 Threshold</p>
+                      <p className="text-sm font-bold font-mono">{telemetry.thresholdPct}%</p>
+                    </div>
+                    <div className="rounded-lg border bg-card p-2.5">
+                      <p className="text-[11px] text-muted-foreground">OUT Pin Digital State</p>
+                      <p className={`text-sm font-bold font-mono ${telemetry.detected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
+                        {telemetry.doState}
+                      </p>
+                    </div>
+                    <div className="rounded-lg border bg-card p-2.5">
+                      <p className="text-[11px] text-muted-foreground">Detection LED</p>
+                      <p className={`text-sm font-bold ${telemetry.detected ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}`}>
+                        {telemetry.detected ? 'ON (Detected)' : 'OFF (Clear)'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-sky-500/30 bg-sky-500/5 p-3 text-xs text-muted-foreground">
+                    <strong className="text-foreground">Digital Presence Note:</strong> This MH-B / FC-51 module uses an LM393 comparator to detect whether an obstacle is within the potentiometer-set IR reflection threshold (HIGH/LOW digital output). Unlike ultrasonic or LiDAR sensors, it does <strong>not</strong> measure exact centimeter distance.
+                  </div>
+                </div>
+              )}
+
+              {sim.mode === 'robotic_sorting' && telemetry && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-lg border bg-card p-3">
+                    <p className="text-[11px] text-muted-foreground">Active Automation Phase</p>
+                    <p className="text-base font-bold text-primary">{telemetry.stageLabel}</p>
+                  </div>
+                  <div className="rounded-lg border bg-card p-3">
+                    <p className="text-[11px] text-muted-foreground">Conveyor &amp; Arm Cycle Rate</p>
+                    <p className="text-base font-bold font-mono">{telemetry.beltSpeedPct}%</p>
+                  </div>
+                </div>
+              )}
+
               {/* Contextual Working-Principle Sequence */}
               {steps.length > 0 && (
                 <div className="space-y-2 pt-1">
@@ -731,6 +776,47 @@ export default function LessonViewer({
                       </div>
                     </>
                   )}
+                  {(lesson.attribution || lesson.scene_spec?.metadata?.attribution) && (() => {
+                    const attr = lesson.attribution || lesson.scene_spec.metadata.attribution;
+                    return (
+                      <>
+                        <Separator />
+                        <div className="rounded-lg border border-border bg-muted/30 p-2.5 space-y-1">
+                          <p className="font-semibold text-foreground text-[11px]">3D Asset Attribution &amp; License</p>
+                          <p className="text-muted-foreground">
+                            Model: <strong>{attr.model_title || lesson.object_name}</strong> ({attr.provider || 'ClassFlow'})
+                          </p>
+                          {attr.author_name && (
+                            <p className="text-muted-foreground">
+                              Creator:{' '}
+                              {attr.author_url ? (
+                                <a href={attr.author_url} target="_blank" rel="noreferrer" className="text-primary underline inline-flex items-center gap-0.5">
+                                  {attr.author_name}
+                                  <ExternalLink className="w-2.5 h-2.5" />
+                                </a>
+                              ) : attr.author_name}
+                            </p>
+                          )}
+                          {attr.license_label && (
+                            <p className="text-muted-foreground">
+                              License:{' '}
+                              {attr.license_url ? (
+                                <a href={attr.license_url} target="_blank" rel="noreferrer" className="text-primary underline">
+                                  {attr.license_label}
+                                </a>
+                              ) : attr.license_label}
+                            </p>
+                          )}
+                          {attr.model_url && (
+                            <a href={attr.model_url} target="_blank" rel="noreferrer" className="text-primary underline inline-flex items-center gap-1">
+                              View original on {attr.provider}
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </TabsContent>
 
                 <TabsContent value="photos" className="mt-3 space-y-3">
