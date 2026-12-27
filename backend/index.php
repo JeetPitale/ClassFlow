@@ -185,6 +185,14 @@ elseif ($method === 'GET' && preg_match('/^\/api\/quizzes\/(\d+)$/', $uri, $m))
     QuizController::show($m[1]);
 elseif ($method === 'POST' && $uri === '/api/quizzes')
     QuizController::store();
+elseif ($method === 'POST' && $uri === '/api/quizzes/ai/generate')
+    QuizController::generateWithAi();
+elseif ($method === 'POST' && preg_match('/^\/api\/quizzes\/(\d+)\/ai\/regenerate-question\/(\d+)$/', $uri, $m))
+    QuizController::regenerateAiQuestion($m[1], $m[2]);
+elseif ($method === 'POST' && preg_match('/^\/api\/quizzes\/(\d+)\/publish$/', $uri, $m))
+    QuizController::publishDraft($m[1]);
+elseif ($method === 'GET' && preg_match('/^\/api\/quizzes\/(\d+)\/pdf$/', $uri, $m))
+    QuizController::downloadAiPdf($m[1]);
 elseif ($method === 'PUT' && preg_match('/^\/api\/quizzes\/(\d+)$/', $uri, $m))
     QuizController::update($m[1]);
 elseif ($method === 'DELETE' && preg_match('/^\/api\/quizzes\/(\d+)$/', $uri, $m))

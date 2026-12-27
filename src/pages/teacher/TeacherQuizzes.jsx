@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Plus, BookOpen, Clock, Award, Users, Pencil, Trash2, Upload, History, ListPlus, CheckCircle, XCircle, Calendar as CalendarIcon } from 'lucide-react';
+import { Plus, BookOpen, Clock, Award, Users, Pencil, Trash2, Upload, History, ListPlus, CheckCircle, XCircle, Calendar as CalendarIcon, Sparkles, Eye } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Calendar } from '@/components/ui/calendar';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -36,6 +36,7 @@ import { mockQuizzes, mockQuizSubmissions } from '@/data/mockData';
 
 import { format } from 'date-fns';
 import { toast } from '@/hooks/use-toast';
+import { CreateQuizAiDialog, AiDraftReviewDialog } from '@/components/quiz/QuizAiModals';
 import { useAuth } from '@/contexts/AuthContext';
 import {
   Select,
@@ -124,6 +125,11 @@ export default function TeacherQuizzes() {
     });
     setEditingQuestion(null);
   };
+
+  const [aiCreateOpen, setAiCreateOpen] = useState(false);
+  const [aiReviewOpen, setAiReviewOpen] = useState(false);
+  const [aiDraftQuiz, setAiDraftQuiz] = useState(null);
+  const [aiDraftQuestions, setAiDraftQuestions] = useState([]);
 
   const handleOpenCreateQuiz = () => {
     resetQuizForm();
@@ -835,10 +841,16 @@ export default function TeacherQuizzes() {
         title="Quizzes & Tests"
         description="Create and manage quizzes for your courses"
         action={
-          <Button onClick={handleOpenCreateQuiz}>
-            <Plus className="w-4 h-4 mr-2" />
-            New Quiz
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" onClick={() => setAiCreateOpen(true)}>
+              <Sparkles className="w-4 h-4 mr-2 text-primary" />
+              Create Quiz with AI
+            </Button>
+            <Button onClick={handleOpenCreateQuiz}>
+              <Plus className="w-4 h-4 mr-2" />
+              New Quiz
+            </Button>
+          </div>
         } />
 
 
@@ -880,6 +892,17 @@ export default function TeacherQuizzes() {
                         </Badge>
                       </div>
                       <div className="flex flex-wrap gap-1.5 mt-1">
+                        {quiz.status === 'draft' && (
+                          <Badge className="text-[11px] bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30" variant="outline">
+                            Private Draft
+                          </Badge>
+                        )}
+                        {Number(quiz.is_ai_generated) === 1 && (
+                          <Badge variant="outline" className="text-[11px] border-primary/40 text-primary">
+                            <Sparkles className="w-2.5 h-2.5 mr-1" />
+                            AI Generated
+                          </Badge>
+                        )}
                         {quiz.subject && <Badge variant="secondary" className="text-[11px]">{quiz.subject}</Badge>}
                         {quiz.difficulty && <Badge variant="outline" className="text-[11px]">{quiz.difficulty}</Badge>}
                       </div>
@@ -925,7 +948,22 @@ export default function TeacherQuizzes() {
                         </Badge>
                       )}
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      {(quiz.status === 'draft' || Number(quiz.is_ai_generated) === 1) && (
+                        <Button
+                          variant={quiz.status === 'draft' ? 'default' : 'outline'}
+                          size="sm"
+                          onClick={() => {
+                            setAiDraftQuiz(quiz);
+                            setAiDraftQuestions([]);
+                            setAiReviewOpen(true);
+                          }}
+                          title="Review, edit, regenerate, and publish AI quiz"
+                        >
+                          <Eye className="w-3.5 h-3.5 mr-1.5" />
+                          {quiz.status === 'draft' ? 'Review & Publish' : 'AI Review'}
+                        </Button>
+                      )}
                       <Button variant="outline" size="sm" onClick={() => handleOpenQuestions(quiz)}>
                         <ListPlus className="w-4 h-4" />
                       </Button>
@@ -1602,6 +1640,29 @@ export default function TeacherQuizzes() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog >
+
+      <CreateQuizAiDialog
+        open={aiCreateOpen}
+        onOpenChange={setAiCreateOpen}
+        onDraftCreated={(payload) => {
+          fetchQuizzes();
+          if (payload?.quiz) {
+            setAiDraftQuiz(payload.quiz);
+            setAiDraftQuestions(payload.questions || []);
+            setAiReviewOpen(true);
+          }
+        }}
+      />
+
+      <AiDraftReviewDialog
+        open={aiReviewOpen}
+        onOpenChange={setAiReviewOpen}
+        quiz={aiDraftQuiz}
+        initialQuestions={aiDraftQuestions}
+        onQuizChanged={() => {
+          fetchQuizzes();
+        }}
+      />
     </div >);
 
 }

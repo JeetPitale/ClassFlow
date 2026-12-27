@@ -105,6 +105,11 @@ export const quizAPI = {
     submitAttempt: (id, data) => api.post(`/quizzes/${id}/attempt`, data),
     getResult: (id) => api.get(`/quizzes/${id}/result`),
     getMyAttempts: () => api.get('/student/quiz-attempts'),
+    generateWithAi: (formData, onUploadProgress) =>
+        api.post('/quizzes/ai/generate', formData, onUploadProgress ? { onUploadProgress } : undefined),
+    regenerateAiQuestion: (quizId, questionId) => api.post(`/quizzes/${quizId}/ai/regenerate-question/${questionId}`),
+    publishDraft: (id, data = {}) => api.post(`/quizzes/${id}/publish`, data),
+    downloadAiPdf: (id) => api.get(`/quizzes/${id}/pdf`, { responseType: 'blob' }),
 };
 
 // Schedule APIs

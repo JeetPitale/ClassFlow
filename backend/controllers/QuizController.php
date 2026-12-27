@@ -3,6 +3,7 @@ require_once __DIR__ . '/../models/Quiz.php';
 require_once __DIR__ . '/../models/Student.php';
 require_once __DIR__ . '/../utils/Response.php';
 require_once __DIR__ . '/../utils/JWTHandler.php';
+require_once __DIR__ . '/../utils/QuizAiGenerator.php';
 
 class QuizController
 {
@@ -36,6 +37,9 @@ class QuizController
         $decoded = self::requireAuth();
         if ($decoded['role'] !== 'student') {
             Response::forbidden('Only students can access this quiz endpoint');
+        }
+        if (($quiz['status'] ?? 'published') !== 'published') {
+            Response::notFound('Quiz not found');
         }
         $studentModel = new Student();
         $student = $studentModel->findById($decoded['user_id']);
@@ -136,6 +140,8 @@ class QuizController
         }
         if ($decoded['role'] === 'student') {
             self::requireEligibleStudent($data);
+        } elseif ($decoded['role'] === 'teacher' && ($data['status'] ?? 'published') !== 'published') {
+            self::requireManager($data);
         }
         Response::success($data);
     }
@@ -237,6 +243,8 @@ class QuizController
             if (!$isCompleted) {
                 Response::forbidden('Use the Pre-Examination Guidelines page and Start Examination to begin this quiz.');
             }
+        } elseif ($decoded['role'] === 'teacher' && ($quizData['status'] ?? 'published') !== 'published') {
+            self::requireManager($quizData);
         }
 
         $questions = $quiz->getQuestions($id);
@@ -254,6 +262,8 @@ class QuizController
                 'difficulty' => $q['difficulty'] ?? 'Easy',
                 'explanation' => $q['explanation'] ?? '',
                 'acceptedAnswers' => $q['accepted_answers_json'] ? json_decode($q['accepted_answers_json']) : null,
+                'sourceReference' => $q['source_reference'] ?? '',
+                'markingCriteria' => $q['marking_criteria'] ?? '',
             ];
         }, $questions);
 
@@ -290,7 +300,9 @@ class QuizController
                 $data->topic ?? 'General',
                 $data->difficulty ?? 'Easy',
                 $data->explanation ?? '',
-                $data->acceptedAnswers ?? $data->accepted_answers ?? null
+                $data->acceptedAnswers ?? $data->accepted_answers ?? null,
+                $data->sourceReference ?? $data->source_reference ?? '',
+                $data->markingCriteria ?? $data->marking_criteria ?? ''
             );
 
             if ($questionId) {
@@ -304,6 +316,8 @@ class QuizController
                     'topic' => $data->topic ?? 'General',
                     'difficulty' => $data->difficulty ?? 'Easy',
                     'explanation' => $data->explanation ?? '',
+                    'sourceReference' => $data->sourceReference ?? $data->source_reference ?? '',
+                    'markingCriteria' => $data->markingCriteria ?? $data->marking_criteria ?? '',
                 ], 'Question added successfully', 201);
             } else {
                 Response::error('Failed to add question');
@@ -377,7 +391,9 @@ class QuizController
             $data->topic ?? null,
             $data->difficulty ?? null,
             $data->explanation ?? null,
-            $data->acceptedAnswers ?? $data->accepted_answers ?? null
+            $data->acceptedAnswers ?? $data->accepted_answers ?? null,
+            $data->sourceReference ?? $data->source_reference ?? null,
+            $data->markingCriteria ?? $data->marking_criteria ?? null
         )) {
             Response::success(null, 'Question updated successfully');
         } else {
@@ -795,5 +811,401 @@ class QuizController
             ? $quiz->getAllQuizAttempts()
             : $quiz->getTeacherQuizAttempts($decoded['user_id']);
         Response::success($attempts);
+    }
+
+    // ---- Create Quiz with AI (PDF Upload -> Draft Review -> Publish) ----
+
+    public static function generateWithAi(): void
+    {
+        try {
+            $decoded = self::requireManager();
+
+            if (!isset($_FILES['pdf']) || !is_array($_FILES['pdf'])) {
+                Response::error('Please attach a PDF file containing study notes, chapters, or a question bank.', 400);
+            }
+
+            $file = $_FILES['pdf'];
+            $uploadErr = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+            if ($uploadErr !== UPLOAD_ERR_OK) {
+                $msg = $uploadErr === UPLOAD_ERR_INI_SIZE || $uploadErr === UPLOAD_ERR_FORM_SIZE
+                    ? 'Uploaded PDF exceeds maximum server upload size limit (10 MB).'
+                    : 'PDF upload failed (error code ' . $uploadErr . '). Please try again.';
+                Response::error($msg, 400);
+            }
+
+            $origName = basename((string) ($file['name'] ?? 'document.pdf'));
+            $ext = strtolower(pathinfo($origName, PATHINFO_EXTENSION));
+            if ($ext !== 'pdf') {
+                Response::error('Only PDF (.pdf) documents are supported for AI quiz generation.', 400);
+            }
+
+            $fileSize = (int) ($file['size'] ?? 0);
+            if ($fileSize <= 0 || $fileSize > PdfExtractor::MAX_FILE_SIZE) {
+                Response::error('PDF size must be between 1 byte and 10 MB.', 400);
+            }
+
+            $pdfBytes = @file_get_contents($file['tmp_name']);
+            if ($pdfBytes === false || strlen($pdfBytes) === 0) {
+                Response::error('Failed to read uploaded PDF bytes.', 400);
+            }
+
+            $rawTitle = trim((string) ($_POST['title'] ?? ''));
+            $fallbackTitle = preg_replace('/\.pdf$/i', '', $origName);
+            $fallbackTitle = trim(preg_replace('/[_-]+/', ' ', (string) $fallbackTitle));
+            $title = substr($rawTitle !== '' ? $rawTitle : ($fallbackTitle !== '' ? $fallbackTitle : 'AI Generated Quiz'), 0, 180);
+
+            $semester = isset($_POST['semester']) ? (int) $_POST['semester'] : 1;
+            if ($semester < 0 || $semester > 8) {
+                Response::error('Semester must be between 0 (All Semesters) and 8.', 400);
+            }
+
+            $gradeClass = substr(trim((string) ($_POST['grade_class'] ?? $_POST['grade'] ?? '')), 0, 120);
+            $topic = substr(trim((string) ($_POST['topic'] ?? 'General')), 0, 150) ?: 'General';
+            $subject = substr(trim((string) ($_POST['subject'] ?? '')), 0, 150);
+            if ($subject === '') {
+                $subject = $topic !== 'General' ? $topic : 'General';
+            }
+            $language = substr(trim((string) ($_POST['language'] ?? 'English')), 0, 60) ?: 'English';
+            $customInstructions = substr(trim((string) ($_POST['custom_instructions'] ?? '')), 0, 500);
+            $description = substr(trim((string) ($_POST['description'] ?? '')), 0, 1000);
+
+            $questionCount = max(1, min(30, (int) ($_POST['question_count'] ?? 10)));
+            $difficulty = trim((string) ($_POST['difficulty'] ?? 'Moderate')) ?: 'Moderate';
+            $duration = max(5, min(300, (int) ($_POST['duration'] ?? max(15, $questionCount))));
+            $totalMarks = max($questionCount, min(500, (int) ($_POST['maxMarks'] ?? $_POST['total_marks'] ?? $questionCount)));
+            $negativeMarking = max(0.0, min(10.0, (float) ($_POST['negativeMarking'] ?? $_POST['negative_marking'] ?? 0)));
+
+            $randomizeQuestions = !empty($_POST['randomizeQuestions']) && !in_array((string) $_POST['randomizeQuestions'], ['0', 'false', 'off'], true) ? 1 : 0;
+            $randomizeOptions = !empty($_POST['randomizeOptions']) && !in_array((string) $_POST['randomizeOptions'], ['0', 'false', 'off'], true) ? 1 : 0;
+            $requireGuidelines = (!isset($_POST['requireGuidelines']) || !in_array((string) $_POST['requireGuidelines'], ['0', 'false', 'off'], true)) ? 1 : 0;
+            $scheduledAt = !empty($_POST['scheduledAt']) ? date('Y-m-d H:i:s', strtotime((string) $_POST['scheduledAt'])) : null;
+
+            $rawTypes = $_POST['question_types'] ?? ['multiple_choice', 'true_false', 'fill_in_blank'];
+            if (is_string($rawTypes)) {
+                $decodedTypes = json_decode($rawTypes, true);
+                $rawTypes = is_array($decodedTypes) ? $decodedTypes : array_filter(array_map('trim', explode(',', $rawTypes)));
+            }
+            $questionTypes = QuizAiGenerator::normalizeQuestionTypes($rawTypes);
+
+            $idempotencyKey = preg_replace('/[^A-Za-z0-9_-]/', '', (string) ($_POST['idempotency_key'] ?? ''));
+            $quizModel = new Quiz();
+
+            // Retry deduplication: return existing AI draft if identical retry token was already saved
+            if ($idempotencyKey !== '') {
+                $existingByKey = $quizModel->findByIdempotencyKey((int) $decoded['user_id'], $idempotencyKey);
+                if ($existingByKey) {
+                    $existingQs = self::formatQuestionsForTeacher($quizModel->getQuestions((int) $existingByKey['id']));
+                    $meta = json_decode($existingByKey['ai_source_metadata_json'] ?? '{}', true) ?: [];
+                    Response::success([
+                        'quiz' => $existingByKey,
+                        'questions' => $existingQs,
+                        'mode' => $existingByKey['ai_generation_mode'] ?? 'grounded_pdf',
+                        'page_count' => (int) ($meta['page_count'] ?? 1),
+                        'ocr_used' => !empty($meta['ocr_used']),
+                        'insufficient_material' => !empty($meta['insufficient_material']),
+                        'sufficiency_note' => $meta['sufficiency_note'] ?? '',
+                        'deduplicated' => true,
+                    ], 'Existing AI draft retrieved (retry deduplicated)', 200);
+                }
+            }
+
+            if ($quizModel->findDuplicate($title, $semester)) {
+                Response::error("A quiz titled \"{$title}\" already exists for this semester. Please choose a different title.", 409);
+            }
+
+            $extracted = QuizAiGenerator::extractDocumentContent($pdfBytes);
+            if (!$extracted['ok']) {
+                Response::error($extracted['error'] ?: 'Failed to extract readable text from uploaded PDF.', 422);
+            }
+
+            $gen = QuizAiGenerator::generate($extracted['text'], [
+                'title' => $title,
+                'topic' => $topic,
+                'grade_class' => $gradeClass,
+                'question_count' => $questionCount,
+                'difficulty' => $difficulty,
+                'language' => $language,
+                'custom_instructions' => $customInstructions,
+                'question_types' => $questionTypes,
+                'total_marks' => $totalMarks,
+            ]);
+
+            if (!$gen['ok'] || empty($gen['questions'])) {
+                Response::error($gen['error'] ?: 'Could not generate schema-validated questions from this PDF.', 422);
+            }
+
+            $actualMarksSum = 0;
+            foreach ($gen['questions'] as $gq) {
+                $actualMarksSum += max(1, (int) ($gq['marks'] ?? 1));
+            }
+
+            $easyPct = 50;
+            $modPct = 50;
+            if (strcasecmp($difficulty, 'Easy') === 0) {
+                $easyPct = 100;
+                $modPct = 0;
+            } elseif (strcasecmp($difficulty, 'Moderate') === 0) {
+                $easyPct = 20;
+                $modPct = 80;
+            } elseif (strcasecmp($difficulty, 'Hard') === 0) {
+                $easyPct = 0;
+                $modPct = 100;
+            } elseif (stripos($difficulty, 'Easy to Moderate') !== false) {
+                $easyPct = 60;
+                $modPct = 40;
+            }
+
+            $metaPayload = [
+                'idempotency_key' => $idempotencyKey,
+                'grade_class' => $gradeClass,
+                'topic' => $topic,
+                'language' => $language,
+                'custom_instructions' => $customInstructions,
+                'question_types' => $questionTypes,
+                'file_name' => $origName,
+                'page_count' => (int) ($extracted['page_count'] ?? 1),
+                'ocr_used' => !empty($extracted['ocr_used']),
+                'extracted_chars' => strlen((string) $extracted['text']),
+                'insufficient_material' => !empty($gen['insufficient_material']),
+                'sufficiency_note' => (string) ($gen['sufficiency_note'] ?? ''),
+                'requested_count' => $questionCount,
+                'generated_count' => count($gen['questions']),
+                'source_hash' => hash('sha256', $pdfBytes),
+            ];
+
+            $quizModel->title = $title;
+            $quizModel->description = $description !== '' ? $description : "AI-generated draft from {$origName}" . ($gradeClass !== '' ? " ({$gradeClass})" : '');
+            $quizModel->duration_minutes = $duration;
+            $quizModel->total_marks = $actualMarksSum > 0 ? $actualMarksSum : $totalMarks;
+            $quizModel->created_by_teacher_id = (int) $decoded['user_id'];
+            $quizModel->semester = $semester;
+            $quizModel->scheduled_at = $scheduledAt;
+            $quizModel->subject = $subject;
+            $quizModel->difficulty = $difficulty;
+            $quizModel->negative_marking = $negativeMarking;
+            $quizModel->easy_percentage = $easyPct;
+            $quizModel->moderate_percentage = $modPct;
+            $quizModel->randomize_questions = $randomizeQuestions;
+            $quizModel->randomize_options = $randomizeOptions;
+            $quizModel->require_guidelines = $requireGuidelines;
+            $quizModel->status = 'draft';
+            $quizModel->is_ai_generated = 1;
+            $quizModel->ai_generation_mode = (string) ($gen['mode'] ?? 'grounded_pdf');
+            $quizModel->ai_source_metadata_json = json_encode($metaPayload);
+
+            $draftQuizId = $quizModel->createAiDraftWithQuestionsAndDoc($gen['questions'], [
+                'file_name' => $origName,
+                'file_size' => strlen($pdfBytes),
+                'file_data' => base64_encode($pdfBytes),
+                'extracted_text' => (string) $extracted['text'],
+                'page_count' => (int) ($extracted['page_count'] ?? 1),
+            ]);
+
+            if (!$draftQuizId) {
+                Response::error('Failed to persist AI draft quiz to the database.', 500);
+            }
+
+            $createdQuiz = $quizModel->findById($draftQuizId);
+            $createdQuestions = self::formatQuestionsForTeacher($quizModel->getQuestions($draftQuizId));
+
+            Response::success([
+                'quiz' => $createdQuiz,
+                'questions' => $createdQuestions,
+                'mode' => $gen['mode'],
+                'page_count' => (int) ($extracted['page_count'] ?? 1),
+                'ocr_used' => !empty($extracted['ocr_used']),
+                'extracted_chars' => strlen((string) $extracted['text']),
+                'insufficient_material' => !empty($gen['insufficient_material']),
+                'sufficiency_note' => (string) ($gen['sufficiency_note'] ?? ''),
+                'deduplicated' => false,
+            ], 'AI draft quiz generated successfully. Review before publishing.', 201);
+        } catch (Throwable $e) {
+            error_log('QuizController::generateWithAi error: ' . $e->getMessage());
+            Response::error('AI quiz generation failed: ' . $e->getMessage(), 500);
+        }
+    }
+
+    public static function regenerateAiQuestion($quizId, $questionId): void
+    {
+        try {
+            $quizModel = new Quiz();
+            $existingQuiz = $quizModel->findById($quizId);
+            if (!$existingQuiz) {
+                Response::notFound('Quiz not found');
+            }
+            self::requireManager($existingQuiz);
+
+            $doc = $quizModel->getAiDocument((int) $quizId);
+            if (!$doc || empty($doc['extracted_text'])) {
+                Response::error('No source PDF document is associated with this quiz for regeneration.', 400);
+            }
+
+            $allQuestions = $quizModel->getQuestions($quizId);
+            $target = null;
+            $otherPrompts = [];
+            foreach ($allQuestions as $row) {
+                if ((int) $row['id'] === (int) $questionId) {
+                    $target = $row;
+                } else {
+                    $otherPrompts[] = (string) ($row['question_text'] ?? '');
+                }
+            }
+
+            if (!$target) {
+                Response::notFound('Question not found in this quiz');
+            }
+
+            $meta = json_decode($existingQuiz['ai_source_metadata_json'] ?? '{}', true) ?: [];
+            $regen = QuizAiGenerator::regenerateSingleQuestion($doc['extracted_text'], $target, $otherPrompts, [
+                'title' => $existingQuiz['title'],
+                'topic' => $target['topic'] ?? ($meta['topic'] ?? 'General'),
+                'grade_class' => $meta['grade_class'] ?? '',
+                'difficulty' => $target['difficulty'] ?? ($existingQuiz['difficulty'] ?? 'Moderate'),
+                'language' => $meta['language'] ?? 'English',
+                'custom_instructions' => $meta['custom_instructions'] ?? '',
+            ]);
+
+            if (!$regen['ok'] || empty($regen['question'])) {
+                Response::error($regen['error'] ?: 'Could not regenerate a distinct question from the PDF.', 422);
+            }
+
+            $q = $regen['question'];
+            $ok = $quizModel->updateQuestion(
+                (int) $questionId,
+                $q['question'],
+                $q['options'],
+                $q['correct_answer'],
+                $q['marks'],
+                $q['question_type'],
+                $q['topic'],
+                $q['difficulty'],
+                $q['explanation'],
+                $q['accepted_answers'],
+                $q['source_reference'] ?? '',
+                $q['marking_criteria'] ?? ''
+            );
+
+            if (!$ok) {
+                Response::error('Failed to update regenerated question.', 500);
+            }
+
+            $refreshed = self::formatQuestionsForTeacher($quizModel->getQuestions($quizId));
+            $updatedItem = null;
+            foreach ($refreshed as $item) {
+                if ((int) $item['id'] === (int) $questionId) {
+                    $updatedItem = $item;
+                    break;
+                }
+            }
+
+            Response::success([
+                'question' => $updatedItem,
+                'mode' => $regen['mode'],
+            ], 'Question regenerated cleanly from uploaded PDF.');
+        } catch (Throwable $e) {
+            error_log('QuizController::regenerateAiQuestion error: ' . $e->getMessage());
+            Response::error('Failed to regenerate question: ' . $e->getMessage(), 500);
+        }
+    }
+
+    public static function publishDraft($id): void
+    {
+        $quizModel = new Quiz();
+        $existingQuiz = $quizModel->findById($id);
+        if (!$existingQuiz) {
+            Response::notFound('Quiz not found');
+        }
+        self::requireManager($existingQuiz);
+
+        $questions = $quizModel->getQuestions($id);
+        if (empty($questions)) {
+            Response::error('Cannot publish an empty quiz. Add or generate at least one question first.', 422);
+        }
+
+        $data = json_decode(file_get_contents("php://input")) ?: (object) [];
+        $scheduledAt = isset($data->scheduledAt) && !empty($data->scheduledAt)
+            ? date('Y-m-d H:i:s', strtotime((string) $data->scheduledAt))
+            : null;
+
+        // Sync total marks to match reviewed/edited questions if requested or if unset
+        $qMarksSum = 0;
+        foreach ($questions as $q) {
+            $qMarksSum += max(1, (int) ($q['marks'] ?? 1));
+        }
+        if ($qMarksSum > 0 && (!isset($data->syncTotalMarks) || $data->syncTotalMarks)) {
+            $quizModel->id = (int) $id;
+            $quizModel->title = $existingQuiz['title'];
+            $quizModel->description = $existingQuiz['description'] ?? '';
+            $quizModel->duration_minutes = (int) $existingQuiz['duration_minutes'];
+            $quizModel->total_marks = $qMarksSum;
+            $quizModel->semester = (int) $existingQuiz['semester'];
+            $quizModel->scheduled_at = $scheduledAt ?? $existingQuiz['scheduled_at'];
+            $quizModel->subject = $existingQuiz['subject'] ?? 'General';
+            $quizModel->difficulty = $existingQuiz['difficulty'] ?? 'Mixed';
+            $quizModel->negative_marking = (float) ($existingQuiz['negative_marking'] ?? 0);
+            $quizModel->easy_percentage = (int) ($existingQuiz['easy_percentage'] ?? 50);
+            $quizModel->moderate_percentage = (int) ($existingQuiz['moderate_percentage'] ?? 50);
+            $quizModel->randomize_questions = !empty($existingQuiz['randomize_questions']) ? 1 : 0;
+            $quizModel->randomize_options = !empty($existingQuiz['randomize_options']) ? 1 : 0;
+            $quizModel->require_guidelines = isset($existingQuiz['require_guidelines']) ? ((int) $existingQuiz['require_guidelines']) : 1;
+            $quizModel->instructions_json = $existingQuiz['instructions_json'] ?? null;
+            $quizModel->update();
+        }
+
+        if ($quizModel->publishDraft((int) $id, $scheduledAt)) {
+            Response::success($quizModel->findById($id), 'Quiz published to students successfully');
+        } else {
+            Response::error('Failed to publish quiz');
+        }
+    }
+
+    public static function downloadAiPdf($id): void
+    {
+        $quizModel = new Quiz();
+        $existingQuiz = $quizModel->findById($id);
+        if (!$existingQuiz) {
+            Response::notFound('Quiz not found');
+        }
+        self::requireManager($existingQuiz);
+
+        $doc = $quizModel->getAiDocument((int) $id);
+        if (!$doc || empty($doc['file_data'])) {
+            Response::notFound('No source PDF attached to this quiz');
+        }
+
+        $bytes = base64_decode((string) $doc['file_data'], true);
+        if ($bytes === false || $bytes === '') {
+            Response::error('Stored PDF data is corrupted', 500);
+        }
+
+        $safeName = preg_replace('/[^A-Za-z0-9._-]/', '_', (string) ($doc['file_name'] ?? 'source.pdf'));
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $safeName . '"');
+        header('Content-Length: ' . strlen($bytes));
+        header('X-Content-Type-Options: nosniff');
+        header('Cache-Control: private, no-store');
+        echo $bytes;
+        exit();
+    }
+
+    private static function formatQuestionsForTeacher(array $questions): array
+    {
+        return array_map(function ($q) {
+            return [
+                'id' => $q['id'],
+                'quiz_id' => $q['quiz_id'],
+                'question' => $q['question_text'],
+                'question_type' => $q['question_type'] ?? 'multiple_choice',
+                'options' => json_decode($q['options_json'] ?? '[]'),
+                'correctAnswer' => $q['correct_answer'],
+                'marks' => $q['marks'],
+                'topic' => $q['topic'] ?? 'General',
+                'difficulty' => $q['difficulty'] ?? 'Easy',
+                'explanation' => $q['explanation'] ?? '',
+                'acceptedAnswers' => $q['accepted_answers_json'] ? json_decode($q['accepted_answers_json']) : null,
+                'sourceReference' => $q['source_reference'] ?? '',
+                'markingCriteria' => $q['marking_criteria'] ?? '',
+            ];
+        }, $questions);
     }
 }

@@ -12,6 +12,7 @@ class Quiz
     private $table_name = "quizzes";
     private $questions_table = "quiz_questions";
     private $attempts_table = "quiz_attempts";
+    private $documents_table = "quiz_ai_documents";
     private static $schemaChecked = false;
 
     public $id;
@@ -31,6 +32,10 @@ class Quiz
     public $randomize_options = 0;
     public $require_guidelines = 1;
     public $instructions_json = null;
+    public $status = 'published';
+    public $is_ai_generated = 0;
+    public $ai_generation_mode = null;
+    public $ai_source_metadata_json = null;
 
     public function __construct()
     {
@@ -59,12 +64,18 @@ class Quiz
                 'randomize_options' => "ALTER TABLE quizzes ADD COLUMN randomize_options BOOLEAN DEFAULT 0",
                 'require_guidelines' => "ALTER TABLE quizzes ADD COLUMN require_guidelines BOOLEAN DEFAULT 1",
                 'instructions_json' => "ALTER TABLE quizzes ADD COLUMN instructions_json TEXT DEFAULT NULL",
+                'status' => "ALTER TABLE quizzes ADD COLUMN status VARCHAR(25) DEFAULT 'published'",
+                'is_ai_generated' => "ALTER TABLE quizzes ADD COLUMN is_ai_generated BOOLEAN DEFAULT 0",
+                'ai_generation_mode' => "ALTER TABLE quizzes ADD COLUMN ai_generation_mode VARCHAR(50) DEFAULT NULL",
+                'ai_source_metadata_json' => "ALTER TABLE quizzes ADD COLUMN ai_source_metadata_json TEXT DEFAULT NULL",
             ],
             'quiz_questions' => [
                 'topic' => "ALTER TABLE quiz_questions ADD COLUMN topic VARCHAR(150) DEFAULT 'General'",
                 'difficulty' => "ALTER TABLE quiz_questions ADD COLUMN difficulty VARCHAR(30) DEFAULT 'Easy'",
                 'explanation' => "ALTER TABLE quiz_questions ADD COLUMN explanation TEXT DEFAULT ''",
                 'accepted_answers_json' => "ALTER TABLE quiz_questions ADD COLUMN accepted_answers_json TEXT DEFAULT NULL",
+                'source_reference' => "ALTER TABLE quiz_questions ADD COLUMN source_reference VARCHAR(180) DEFAULT ''",
+                'marking_criteria' => "ALTER TABLE quiz_questions ADD COLUMN marking_criteria TEXT DEFAULT ''",
             ],
             'quiz_attempts' => [
                 'question_order_json' => "ALTER TABLE quiz_attempts ADD COLUMN question_order_json TEXT DEFAULT NULL",
@@ -94,6 +105,20 @@ class Quiz
                     }
                 }
             }
+            $this->conn->exec(
+                "CREATE TABLE IF NOT EXISTS quiz_ai_documents (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    quiz_id INTEGER NOT NULL UNIQUE,
+                    teacher_id INTEGER NOT NULL,
+                    file_name VARCHAR(255) NOT NULL,
+                    file_size INTEGER NOT NULL,
+                    file_data LONGTEXT NOT NULL,
+                    extracted_text LONGTEXT NOT NULL,
+                    page_count INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (quiz_id) REFERENCES quizzes(id) ON DELETE CASCADE
+                )"
+            );
             self::$schemaChecked = true;
         } catch (Throwable $e) {
             error_log('Quiz ensureEnhancedColumns warning: ' . $e->getMessage());
@@ -119,6 +144,7 @@ class Quiz
                   FROM " . $this->table_name . " q
                   LEFT JOIN teachers t ON q.created_by_teacher_id = t.id
                   WHERE (q.semester = :semester OR q.semester = 0)
+                  AND COALESCE(q.status, 'published') = 'published'
                   AND (q.scheduled_at IS NULL OR q.scheduled_at <= NOW())
                   ORDER BY q.created_at DESC";
         $stmt = $this->conn->prepare($query);
@@ -173,18 +199,36 @@ class Quiz
         return $stmt->fetch();
     }
 
+    public function findByIdempotencyKey(int $teacherId, string $key)
+    {
+        if (trim($key) === '') {
+            return false;
+        }
+        $sql = "SELECT q.* FROM " . $this->table_name . " q
+                WHERE q.created_by_teacher_id = :tid
+                AND q.ai_source_metadata_json LIKE :needle
+                ORDER BY q.id DESC LIMIT 1";
+        $stmt = $this->conn->prepare($sql);
+        $stmt->bindValue(":tid", $teacherId);
+        $stmt->bindValue(":needle", '%"idempotency_key":"' . $key . '"%');
+        $stmt->execute();
+        return $stmt->fetch();
+    }
+
     public function create()
     {
         $query = "INSERT INTO " . $this->table_name . "
                   (title, description, duration_minutes, total_marks, created_by_teacher_id,
                    semester, scheduled_at, subject, difficulty, negative_marking,
                    easy_percentage, moderate_percentage, randomize_questions, randomize_options,
-                   require_guidelines, instructions_json)
+                   require_guidelines, instructions_json, status, is_ai_generated,
+                   ai_generation_mode, ai_source_metadata_json)
                   VALUES
                   (:title, :description, :duration_minutes, :total_marks, :created_by_teacher_id,
                    :semester, :scheduled_at, :subject, :difficulty, :negative_marking,
                    :easy_percentage, :moderate_percentage, :randomize_questions, :randomize_options,
-                   :require_guidelines, :instructions_json)";
+                   :require_guidelines, :instructions_json, :status, :is_ai_generated,
+                   :ai_generation_mode, :ai_source_metadata_json)";
         $stmt = $this->conn->prepare($query);
         $stmt->bindValue(":title", (string) $this->title);
         $stmt->bindValue(":description", (string) ($this->description ?? ''));
@@ -202,6 +246,10 @@ class Quiz
         $stmt->bindValue(":randomize_options", $this->randomize_options ? 1 : 0);
         $stmt->bindValue(":require_guidelines", $this->require_guidelines ? 1 : 0);
         $stmt->bindValue(":instructions_json", $this->instructions_json);
+        $stmt->bindValue(":status", in_array($this->status, ['draft', 'published'], true) ? $this->status : 'published');
+        $stmt->bindValue(":is_ai_generated", $this->is_ai_generated ? 1 : 0);
+        $stmt->bindValue(":ai_generation_mode", $this->ai_generation_mode);
+        $stmt->bindValue(":ai_source_metadata_json", $this->ai_source_metadata_json);
 
         if ($stmt->execute()) {
             $this->id = $this->conn->lastInsertId();
@@ -254,6 +302,11 @@ class Quiz
 
     public function delete()
     {
+        $qDoc = "DELETE FROM " . $this->documents_table . " WHERE quiz_id = :id";
+        $sDoc = $this->conn->prepare($qDoc);
+        $sDoc->bindValue(":id", (int) $this->id);
+        $sDoc->execute();
+
         $q1 = "DELETE FROM " . $this->attempts_table . " WHERE quiz_id = :id";
         $s1 = $this->conn->prepare($q1);
         $s1->bindValue(":id", (int) $this->id);
@@ -289,17 +342,19 @@ class Quiz
         $topic = 'General',
         $difficulty = 'Easy',
         $explanation = '',
-        $accepted_answers = null
+        $accepted_answers = null,
+        $source_reference = '',
+        $marking_criteria = ''
     ) {
         $allowedTypes = ['multiple_choice', 'true_false', 'fill_in_blank', 'assertion_reasoning', 'competency_based', 'short_answer'];
         $qType = in_array($question_type, $allowedTypes, true) ? $question_type : 'multiple_choice';
 
         $query = "INSERT INTO " . $this->questions_table . "
                   (quiz_id, question_text, options_json, correct_answer, marks, question_type,
-                   topic, difficulty, explanation, accepted_answers_json)
+                   topic, difficulty, explanation, accepted_answers_json, source_reference, marking_criteria)
                   VALUES
                   (:quiz_id, :question, :options, :correct_answer, :marks, :question_type,
-                   :topic, :difficulty, :explanation, :accepted_answers_json)";
+                   :topic, :difficulty, :explanation, :accepted_answers_json, :source_reference, :marking_criteria)";
         $stmt = $this->conn->prepare($query);
 
         $optionsJson = is_string($options) ? $options : json_encode($options ?? []);
@@ -315,6 +370,8 @@ class Quiz
         $stmt->bindValue(":difficulty", (string) ($difficulty ?: 'Easy'));
         $stmt->bindValue(":explanation", (string) ($explanation ?? ''));
         $stmt->bindValue(":accepted_answers_json", $acceptedJson);
+        $stmt->bindValue(":source_reference", (string) ($source_reference ?? ''));
+        $stmt->bindValue(":marking_criteria", (string) ($marking_criteria ?? ''));
 
         if ($stmt->execute()) {
             return $this->conn->lastInsertId();
@@ -339,7 +396,9 @@ class Quiz
                     $q['topic'] ?? 'General',
                     $q['difficulty'] ?? 'Easy',
                     $q['explanation'] ?? '',
-                    $q['acceptedAnswers'] ?? $q['accepted_answers'] ?? null
+                    $q['acceptedAnswers'] ?? $q['accepted_answers'] ?? null,
+                    $q['sourceReference'] ?? $q['source_reference'] ?? '',
+                    $q['markingCriteria'] ?? $q['marking_criteria'] ?? ''
                 );
                 if ($qid) {
                     $ids[] = $qid;
@@ -375,7 +434,9 @@ class Quiz
         $topic = null,
         $difficulty = null,
         $explanation = null,
-        $accepted_answers = null
+        $accepted_answers = null,
+        $source_reference = null,
+        $marking_criteria = null
     ) {
         $existingStmt = $this->conn->prepare("SELECT * FROM " . $this->questions_table . " WHERE id = :id LIMIT 1");
         $existingStmt->bindValue(":id", (int) $question_id);
@@ -399,7 +460,9 @@ class Quiz
                       topic = :topic,
                       difficulty = :difficulty,
                       explanation = :explanation,
-                      accepted_answers_json = :accepted_answers_json
+                      accepted_answers_json = :accepted_answers_json,
+                      source_reference = :source_reference,
+                      marking_criteria = :marking_criteria
                   WHERE id = :id";
         $stmt = $this->conn->prepare($query);
 
@@ -418,7 +481,94 @@ class Quiz
         $stmt->bindValue(":difficulty", (string) ($difficulty ?? $existing['difficulty'] ?? 'Easy'));
         $stmt->bindValue(":explanation", (string) ($explanation ?? $existing['explanation'] ?? ''));
         $stmt->bindValue(":accepted_answers_json", $acceptedJson);
+        $stmt->bindValue(":source_reference", (string) ($source_reference ?? $existing['source_reference'] ?? ''));
+        $stmt->bindValue(":marking_criteria", (string) ($marking_criteria ?? $existing['marking_criteria'] ?? ''));
 
+        return $stmt->execute();
+    }
+
+    public function createAiDraftWithQuestionsAndDoc(array $questions, array $docData): ?int
+    {
+        try {
+            $this->conn->beginTransaction();
+
+            $this->status = 'draft';
+            $this->is_ai_generated = 1;
+            if (!$this->create()) {
+                throw new Exception('Failed to create AI draft quiz record.');
+            }
+            $quizId = (int) $this->id;
+
+            foreach ($questions as $q) {
+                $qid = $this->addQuestion(
+                    $quizId,
+                    $q['question'] ?? '',
+                    $q['options'] ?? [],
+                    $q['correct_answer'] ?? '0',
+                    $q['marks'] ?? 1,
+                    $q['question_type'] ?? 'multiple_choice',
+                    $q['topic'] ?? 'General',
+                    $q['difficulty'] ?? 'Moderate',
+                    $q['explanation'] ?? '',
+                    $q['accepted_answers'] ?? null,
+                    $q['source_reference'] ?? '',
+                    $q['marking_criteria'] ?? ''
+                );
+                if (!$qid) {
+                    throw new Exception('Failed to store generated quiz question.');
+                }
+            }
+
+            $docStmt = $this->conn->prepare(
+                "INSERT INTO " . $this->documents_table . "
+                 (quiz_id, teacher_id, file_name, file_size, file_data, extracted_text, page_count)
+                 VALUES
+                 (:quiz_id, :teacher_id, :file_name, :file_size, :file_data, :extracted_text, :page_count)"
+            );
+            $docStmt->bindValue(":quiz_id", $quizId);
+            $docStmt->bindValue(":teacher_id", (int) $this->created_by_teacher_id);
+            $docStmt->bindValue(":file_name", (string) ($docData['file_name'] ?? 'document.pdf'));
+            $docStmt->bindValue(":file_size", (int) ($docData['file_size'] ?? 0));
+            $docStmt->bindValue(":file_data", (string) ($docData['file_data'] ?? ''));
+            $docStmt->bindValue(":extracted_text", (string) ($docData['extracted_text'] ?? ''));
+            $docStmt->bindValue(":page_count", max(1, (int) ($docData['page_count'] ?? 1)));
+            if (!$docStmt->execute()) {
+                throw new Exception('Failed to store private Quiz AI source PDF.');
+            }
+
+            $this->conn->commit();
+            return $quizId;
+        } catch (Throwable $e) {
+            try {
+                $this->conn->rollBack();
+            } catch (Throwable $ignored) {
+            }
+            error_log('createAiDraftWithQuestionsAndDoc error: ' . $e->getMessage());
+            return null;
+        }
+    }
+
+    public function getAiDocument(int $quizId)
+    {
+        $stmt = $this->conn->prepare(
+            "SELECT * FROM " . $this->documents_table . " WHERE quiz_id = :qid LIMIT 1"
+        );
+        $stmt->bindValue(":qid", $quizId);
+        $stmt->execute();
+        return $stmt->fetch();
+    }
+
+    public function publishDraft(int $quizId, ?string $scheduledAt = null): bool
+    {
+        $stmt = $this->conn->prepare(
+            "UPDATE " . $this->table_name . "
+             SET status = 'published',
+                 scheduled_at = COALESCE(:scheduled_at, scheduled_at),
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = :id"
+        );
+        $stmt->bindValue(":id", $quizId);
+        $stmt->bindValue(":scheduled_at", $scheduledAt);
         return $stmt->execute();
     }
 
@@ -689,6 +839,24 @@ class Quiz
                         if (self::normalizeTextAnswer((string) $acc) === $normStudent) {
                             $isCorrect = true;
                             break;
+                        }
+                    }
+                    // For descriptive short_answer questions, accept responses covering >=65% of core rubric/expected terms
+                    if (!$isCorrect && $qType === 'short_answer' && strlen($normStudent) >= 6) {
+                        $refKeywords = array_values(array_unique(array_filter(
+                            explode(' ', self::normalizeTextAnswer($correctDisplay)),
+                            fn($w) => strlen($w) >= 4
+                        )));
+                        if (count($refKeywords) >= 2) {
+                            $matched = 0;
+                            foreach ($refKeywords as $kw) {
+                                if (strpos($normStudent, $kw) !== false) {
+                                    $matched++;
+                                }
+                            }
+                            if (($matched / count($refKeywords)) >= 0.65) {
+                                $isCorrect = true;
+                            }
                         }
                     }
                 }
