@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -53,6 +54,11 @@ import TakeQuiz from "./pages/student/TakeQuiz";
 import StudentSqlPractice from "./pages/student/StudentSqlPractice";
 import TakeSqlPractice from "./pages/student/TakeSqlPractice";
 
+// Lazy-loaded 3D Learning Module (keeps main bundle unaffected)
+const Teacher3DLearning = lazy(() => import("./pages/teacher/Teacher3DLearning"));
+const Student3DLearning = lazy(() => import("./pages/student/Student3DLearning"));
+const Learning3dFallback = <div className="flex items-center justify-center py-16 text-sm text-muted-foreground">Loading 3D Learning module...</div>;
+
 const queryClient = new QueryClient();
 
 const App = () =>
@@ -78,6 +84,7 @@ const App = () =>
               <Route path="startups" element={<AdminStartups />} />
               <Route path="syllabus-tracking" element={<AdminSyllabusTracking />} />
               <Route path="quizzes" element={<AdminQuizzes />} />
+              <Route path="3d-learning" element={<Suspense fallback={Learning3dFallback}><Teacher3DLearning /></Suspense>} />
               <Route path="profile" element={<AdminProfile />} />
             </Route>
 
@@ -92,6 +99,7 @@ const App = () =>
               <Route path="syllabus" element={<TeacherSyllabus />} />
               <Route path="coding-practice" element={<TeacherCodingPractice />} />
               <Route path="sql-practice" element={<TeacherSqlPractice />} />
+              <Route path="3d-learning" element={<Suspense fallback={Learning3dFallback}><Teacher3DLearning /></Suspense>} />
               <Route path="profile" element={<ViewOnlyProfile />} />
             </Route>
 
@@ -111,6 +119,8 @@ const App = () =>
               <Route path="coding-practice" element={<StudentCodingPractice />} />
               <Route path="sql-practice" element={<StudentSqlPractice />} />
               <Route path="sql-practice/:setId" element={<TakeSqlPractice />} />
+              <Route path="3d-learning" element={<Suspense fallback={Learning3dFallback}><Student3DLearning /></Suspense>} />
+              <Route path="3d-learning/:lessonId" element={<Suspense fallback={Learning3dFallback}><Student3DLearning /></Suspense>} />
               {/* <Route path="performance" element={<StudentPerformance />} /> */}
               <Route path="profile" element={<ViewOnlyProfile />} />
             </Route>

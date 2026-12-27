@@ -187,4 +187,25 @@ export const sqlPracticeAPI = {
     getMyAttempts: () => api.get('/sql-practice/my-attempts'),
 };
 
+// 3D Learning APIs (Independent Module)
+export const learning3dAPI = {
+    getLessons: () => api.get('/3d-learning/lessons'),
+    getAssignableStudents: () => api.get('/3d-learning/students'),
+    getLesson: (id) => api.get(`/3d-learning/lessons/${id}`),
+    generateFromPhotos: (formData) => api.post('/3d-learning/lessons/generate', formData),
+    confirmAndRegenerate: (id, data) => api.post(`/3d-learning/lessons/${id}/confirm-regenerate`, data),
+    updateLesson: (id, data) => api.put(`/3d-learning/lessons/${id}`, data),
+    uploadCustomModel: (id, formData) => api.post(`/3d-learning/lessons/${id}/upload-model`, formData),
+    publishLesson: (id, data) => api.post(`/3d-learning/lessons/${id}/publish`, data),
+    deleteLesson: (id) => api.delete(`/3d-learning/lessons/${id}`),
+    getProgressReport: (id) => api.get(`/3d-learning/lessons/${id}/progress`),
+    recordProgress: (id, data) => api.post(`/3d-learning/lessons/${id}/progress`, data),
+    fetchProtectedAssetBlobUrl: async (lessonId, assetId) => {
+        const res = await api.get(`/3d-learning/lessons/${lessonId}/assets/${assetId}`, {
+            responseType: 'blob',
+        });
+        return URL.createObjectURL(res.data);
+    },
+};
+
 export default api;

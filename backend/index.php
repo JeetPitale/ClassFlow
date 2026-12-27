@@ -72,6 +72,7 @@ require_once __DIR__ . '/controllers/SyllabusController.php';
 require_once __DIR__ . '/controllers/ProfileController.php';
 require_once __DIR__ . '/controllers/CodingPracticeController.php';
 require_once __DIR__ . '/controllers/SqlPracticeController.php';
+require_once __DIR__ . '/controllers/Learning3dController.php';
 require_once __DIR__ . '/utils/Response.php';
 
 require_once __DIR__ . '/utils/FileStorage.php';
@@ -355,6 +356,32 @@ elseif ($method === 'GET' && preg_match('/^\/api\/sql-practice\/attempts\/(\d+)\
     SqlPracticeController::getAttemptResults($m[1]);
 elseif ($method === 'GET' && $uri === '/api/sql-practice/my-attempts')
     SqlPracticeController::myAttempts();
+
+// 3D Learning (Independent Module)
+elseif ($method === 'GET' && $uri === '/api/3d-learning/lessons')
+    Learning3dController::index();
+elseif ($method === 'GET' && $uri === '/api/3d-learning/students')
+    Learning3dController::assignableStudents();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/lessons/generate')
+    Learning3dController::generate();
+elseif ($method === 'GET' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)$/', $uri, $m))
+    Learning3dController::show($m[1]);
+elseif ($method === 'PUT' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)$/', $uri, $m))
+    Learning3dController::update($m[1]);
+elseif ($method === 'DELETE' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)$/', $uri, $m))
+    Learning3dController::destroy($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/confirm-regenerate$/', $uri, $m))
+    Learning3dController::confirmAndRegenerate($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/upload-model$/', $uri, $m))
+    Learning3dController::uploadCustomModel($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/publish$/', $uri, $m))
+    Learning3dController::publish($m[1]);
+elseif ($method === 'GET' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/assets\/(\d+)$/', $uri, $m))
+    Learning3dController::streamAsset($m[1], $m[2]);
+elseif ($method === 'GET' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/progress$/', $uri, $m))
+    Learning3dController::lessonProgressReport($m[1]);
+elseif ($method === 'POST' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)\/progress$/', $uri, $m))
+    Learning3dController::recordProgress($m[1]);
 
 // Profile
 elseif ($method === 'PUT' && $uri === '/api/profile/update')

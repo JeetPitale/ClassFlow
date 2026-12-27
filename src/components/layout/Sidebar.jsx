@@ -20,7 +20,8 @@ import {
   Rocket,
   X,
   Code,
-  Database
+  Database,
+  Box
 } from
   'lucide-react';
 
@@ -40,6 +41,7 @@ const adminNavItems = [
   { to: '/admin/startups', icon: Lightbulb, label: 'Startup Ideas' },
   { to: '/admin/syllabus-tracking', icon: Award, label: 'Syllabus Tracking' },
   { to: '/admin/quizzes', icon: BookOpen, label: 'Exam & Quizzes' },
+  { to: '/admin/3d-learning', icon: Box, label: '3D Learning' },
   { to: '/admin/profile', icon: User, label: 'Profile' }];
 
 
@@ -53,6 +55,7 @@ const teacherNavItems = [
   { to: '/teacher/syllabus', icon: Award, label: 'Syllabus Tracking' },
   { to: '/teacher/coding-practice', icon: Code, label: 'Coding Practice' },
   { to: '/teacher/sql-practice', icon: Database, label: 'SQL Practice' },
+  { to: '/teacher/3d-learning', icon: Box, label: '3D Learning' },
   { to: '/teacher/profile', icon: User, label: 'Profile' }];
 
 
@@ -68,6 +71,7 @@ const studentNavItems = [
   { to: '/student/startup', icon: Rocket, label: 'My Startup' },
   { to: '/student/coding-practice', icon: Code, label: 'Coding Practice' },
   { to: '/student/sql-practice', icon: Database, label: 'SQL Practice' },
+  { to: '/student/3d-learning', icon: Box, label: '3D Learning' },
   { to: '/student/performance', icon: BarChart3, label: 'Performance' },
   { to: '/student/profile', icon: User, label: 'Profile' }];
 
