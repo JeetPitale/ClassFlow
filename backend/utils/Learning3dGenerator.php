@@ -255,15 +255,15 @@ class Learning3dGenerator
         $darkIc = (float) ($visualAnalysis['dark_ic_score'] ?? 0);
 
         // Dual side-by-side silver transducers on blue PCB -> Ultrasonic HC-SR04
-        if ($dualCircles >= 0.45 && $metal >= 0.10) {
-            $scores['ultrasonic_hcsr04'] += ($pcb >= 0.12 ? 0.58 : 0.40) + min(0.24, $dualCircles * 0.25);
+        if ($dualCircles >= 0.45 && $metal >= 0.10 && $pcb >= 0.12) {
+            $scores['ultrasonic_hcsr04'] += 0.58 + min(0.26, $dualCircles * 0.28);
         }
         // Dark puck/turret centered circle -> LiDAR sensor
         if ($darkTurret >= 0.20 && $centerCircle >= 0.45 && $dualCircles < 0.45) {
             $scores['lidar_sensor'] += 0.46 + ($orangeAccent > 0.01 ? 0.22 : 0.08) + min(0.18, $darkTurret * 0.25);
         }
         // Blue/teal rectangular PCB + metal USB block + dark IC + NO bilateral dual transducers -> Arduino Uno R3
-        if ($pcb >= 0.18 && $metal >= 0.06 && $dualCircles < 0.40) {
+        if ($pcb >= 0.18 && $metal >= 0.03 && $dualCircles < 0.40) {
             $scores['arduino_uno_r3'] += 0.45 + ($darkIc >= 0.08 ? 0.22 : 0.08) + min(0.18, $pcb * 0.35);
         }
 

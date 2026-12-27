@@ -71,6 +71,7 @@ export async function analyzePhotoFile(file) {
           let orangeCount = 0;
           let activeForeground = 0;
           let leftMetal = 0;
+          let centerMetal = 0;
           let rightMetal = 0;
           let centerDark = 0;
           let outerDark = 0;
@@ -97,12 +98,15 @@ export async function analyzePhotoFile(file) {
                 const isPcbGreen = h >= 95 && h < 150 && s >= 0.30 && v >= 0.18 && v <= 0.78;
                 if (isPcbTealBlue || isPcbGreen) pcbCount++;
 
-                // Metallic silver/grey cylinder/USB shell
+                // Metallic silver/grey cylinder/USB shell (distinguish dual left/right transducers from single center hub)
                 const isMetallic = s < 0.18 && v >= 0.42 && v <= 0.88;
                 if (isMetallic) {
                   metalCount++;
-                  if (x < size * 0.48 && y > size * 0.18 && y < size * 0.82) leftMetal++;
-                  if (x > size * 0.52 && y > size * 0.18 && y < size * 0.82) rightMetal++;
+                  if (y > size * 0.18 && y < size * 0.82) {
+                    if (x >= size * 0.12 && x <= size * 0.42) leftMetal++;
+                    else if (x > size * 0.42 && x < size * 0.58) centerMetal++;
+                    else if (x >= size * 0.58 && x <= size * 0.88) rightMetal++;
+                  }
                 }
 
                 // Matte black / charcoal IC / LiDAR turret housing
@@ -143,7 +147,10 @@ export async function analyzePhotoFile(file) {
           const lrMin = Math.min(leftMetal, rightMetal);
           const lrMax = Math.max(1, Math.max(leftMetal, rightMetal));
           const lrBalance = lrMin / lrMax;
-          const bilateralDual = metalCount > 40 ? Math.min(1, lrBalance * ((leftMetal + rightMetal) / denom) * 2.2) : 0;
+          const avgWingMetal = Math.max(1, (leftMetal + rightMetal) / 2);
+          // Separate left & right cylinders have a low metallic ratio across the center gap
+          const centerValley = Math.max(0, 1 - (centerMetal / (avgWingMetal * 0.65)));
+          const bilateralDual = metalCount > 40 ? Math.min(1, lrBalance * centerValley * ((leftMetal + rightMetal) / denom) * 2.5) : 0;
 
           const centeredDarkRatio = centerDark / Math.max(1, centerDark + outerDark);
           const darkRatio = darkCount / denom;
