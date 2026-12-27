@@ -785,7 +785,8 @@ PROMPT;
         if ($type === 'competency_based' && $term !== '' && $pred !== '' && count($distractorTerms) >= 3) {
             $opts = [$term, $distractorTerms[0], $distractorTerms[1], $distractorTerms[2]];
             $shuffled = self::seededShuffleWithCorrect($opts, 0, $salt);
-            $scenario = "A student reviewing {$section} needs to accomplish or apply the concept described as: \"" . lcfirst(rtrim($pred, '.')) . '". Which component/concept from the material matches this requirement?';
+            $descPhrase = trim(($fact['rel_verb'] ? $fact['rel_verb'] . ' ' : '') . $pred);
+            $scenario = "A student reviewing {$section} needs to identify the concept described as: \"" . lcfirst(rtrim($descPhrase, '.')) . '". Which component/concept from the material matches this requirement?';
             return [
                 'question_type' => 'competency_based',
                 'topic' => $section,
