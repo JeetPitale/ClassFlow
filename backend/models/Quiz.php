@@ -504,13 +504,13 @@ class Quiz
                     $quizId,
                     $q['question'] ?? '',
                     $q['options'] ?? [],
-                    $q['correct_answer'] ?? '0',
+                    $q['correct_answer'] ?? $q['correctAnswer'] ?? '0',
                     $q['marks'] ?? 1,
                     $q['question_type'] ?? 'multiple_choice',
                     $q['topic'] ?? 'General',
                     $q['difficulty'] ?? 'Moderate',
                     $q['explanation'] ?? '',
-                    $q['accepted_answers'] ?? null,
+                    $q['accepted_answers'] ?? $q['acceptedAnswers'] ?? null,
                     $q['source_reference'] ?? '',
                     $q['marking_criteria'] ?? ''
                 );

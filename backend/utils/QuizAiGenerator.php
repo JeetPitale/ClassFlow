@@ -756,7 +756,9 @@ PROMPT;
         // multiple_choice OR competency_based (require 4 genuinely distinct real options from the PDF glossary!)
         $distractorDefs = [];
         $distractorTerms = [];
-        foreach ($glossary as $g) {
+        $gCount = count($glossary);
+        for ($gi = 0; $gi < $gCount; $gi++) {
+            $g = $glossary[($gi + $salt) % $gCount];
             if (strtolower($g['term']) !== strtolower($term) && !in_array($g['definition'], $distractorDefs, true) && strlen($g['definition']) >= 16) {
                 $distractorDefs[] = rtrim($g['definition'], '.') . '.';
                 $distractorTerms[] = $g['term'];
@@ -899,8 +901,8 @@ PROMPT;
                 'question' => $prompt,
                 'question_type' => $qType,
                 'options' => $options,
-                'correctAnswer' => $correctValue,
-                'acceptedAnswers' => $accepted,
+                'correct_answer' => $correctValue,
+                'accepted_answers' => $accepted,
                 'marks' => max(1, (int) ($item['marks'] ?? 1)),
                 'topic' => substr($topic, 0, 145),
                 'difficulty' => $difficulty,

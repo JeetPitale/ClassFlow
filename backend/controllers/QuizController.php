@@ -1074,13 +1074,13 @@ class QuizController
                 (int) $questionId,
                 $q['question'],
                 $q['options'],
-                $q['correct_answer'],
+                $q['correct_answer'] ?? $q['correctAnswer'] ?? '0',
                 $q['marks'],
                 $q['question_type'],
                 $q['topic'],
                 $q['difficulty'],
                 $q['explanation'],
-                $q['accepted_answers'],
+                $q['accepted_answers'] ?? $q['acceptedAnswers'] ?? null,
                 $q['source_reference'] ?? '',
                 $q['marking_criteria'] ?? ''
             );
