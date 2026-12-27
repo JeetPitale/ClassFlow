@@ -477,6 +477,7 @@ PROMPT;
      */
     private static function analyzePdfText(string $text): array
     {
+        $text = preg_replace('/((?:Chapter|Unit|Module|Section)\s+\d+(?:\.\d+)*\s*[:\-–]\s*[A-Z][A-Za-z0-9\s,&\/\-]{2,42}?)\s+(?=[A-Z][a-z]+\s+(?:is|are|was|were|has|have|refers|means|uses|utilizes|provides|operates|translates|serves|maps|divides|enables|regulates|prevents|contains|consists|controls|handles|triggers|displays|stores|requires|helps|supports|converts|encrypts|connects|determines|measures|relies|rely|acts|allows|leases|produces|forms|occurs|works|describes|explains)\b|[A-Z][A-Za-z\s]{2,32}\([A-Z]{2,10}\)|(?:The|A|An|In|Unlike|During|When|While|Every|All|Most|Some|Each)\s+[a-z])/', "\n$1\n", $text);
         $lines = preg_split('/\r?\n/', $text);
         $currentSection = 'Section 1';
         $currentPage = 1;
@@ -503,11 +504,11 @@ PROMPT;
                 continue;
             }
 
-            // Detect chapter / section headings cleanly
+            // Detect chapter / unit / module / section headings cleanly (allowing "Chapter 1: Topic")
             if (
                 strlen($line) <= 75 &&
-                !preg_match('/[.?!,;:]$/', $line) &&
-                preg_match('/^(?:Chapter\s+\d+|Unit\s+\d+|\d+(?:\.\d+)*\s+[A-Z]|[A-Z][A-Za-z0-9\s,&–-]{3,55})$/', $line)
+                !preg_match('/[.?!,;]$/', $line) &&
+                preg_match('/^(?:(?:Chapter|Unit|Module|Section)\s+\d+(?:\.\d+)*\s*[:\-–]?.{2,55}|\d+(?:\.\d+)*\s+[A-Z][^\n]{2,55}|[A-Z][A-Za-z0-9\s,&–-]{3,55})$/', $line)
             ) {
                 if (trim($curPara) !== '') {
                     $rawParagraphs[] = ['text' => trim($curPara), 'section' => $paraSection, 'page' => $paraPage];
@@ -570,13 +571,16 @@ PROMPT;
                 }
                 $seenSentences[$key] = true;
 
-                // Parse Subject — Predicate definitions (`X is/are/refers to/means/allows/uses Y`)
+                // Strip any residual inline "Chapter 1: Foo " or numbering prefix before matching terms
+                $sent = preg_replace('/^(?:Chapter|Unit|Module|Section)\s+\d+(?:\.\d+)*\s*[:\-–]\s*[A-Z][A-Za-z0-9\s,&\/\-]{2,35}\s+(?=[A-Z])/', '', $sent);
+
+                // Parse Subject — Predicate definitions (`X is/are/refers to/... Y`)
                 $term = '';
                 $predicate = '';
                 $relVerb = '';
                 $kind = 'fact';
 
-                if (preg_match('/^([A-Z][A-Za-z0-9()\-\/\s]{2,46}?)\s+(is|are|refers to|means|represents|defines)\s+(.{18,180})[.?!]?$/u', $sent, $dm)) {
+                if (preg_match('/^([A-Z][A-Za-z0-9()\-\/\s]{2,52}?)\s+(is|are|refers to|means|represents|defines|denotes|stands for)\s+(.{18,180})[.?!]?$/u', $sent, $dm)) {
                     $term = trim($dm[1]);
                     $relVerb = trim($dm[2]);
                     $predicate = trim($dm[3]);
@@ -584,7 +588,7 @@ PROMPT;
                     if (strlen($term) >= 3 && strlen($predicate) >= 18) {
                         $glossary[] = ['term' => $term, 'definition' => ucfirst($predicate), 'section' => $p['section'], 'page' => $estPage];
                     }
-                } elseif (preg_match('/^([A-Z][A-Za-z0-9()\-\/\s]{2,46}?)\s+(uses|contains|consists of|controls|handles|triggers|displays|stores|requires|helps)\s+(.{18,180})[.?!]?$/u', $sent, $mm)) {
+                } elseif (preg_match('/^([A-Z][A-Za-z0-9()\-\/\s]{2,52}?)\s+(uses|utilizes|provides|operates(?:\s+as)?|translates|serves(?:\s+as)?|maps|divides|enables|regulates|prevents|contains|consists of|controls|handles|triggers|displays|stores|requires|helps|supports|converts|encrypts|connects|determines|measures|relies on|rely on|acts as|allows|leases)\s+(.{18,180})[.?!]?$/u', $sent, $mm)) {
                     $term = trim($mm[1]);
                     $relVerb = trim($mm[2]);
                     $predicate = trim($mm[3]);
@@ -677,22 +681,35 @@ PROMPT;
                     'marking_criteria' => "Accept \"{$term}\" (case-insensitive exact concept match).",
                 ];
             }
-            // Otherwise blank out a distinctive multi-character keyword from the sentence
-            if (preg_match('/\b([A-Za-z][A-Za-z0-9()_]{4,22})\b/', substr($sent, 12), $kwm)) {
-                $kw = $kwm[1];
-                $blanked = preg_replace('/\b' . preg_quote($kw, '/') . '\b/', '________', $sent, 1);
-                return [
-                    'question_type' => 'fill_in_blank',
-                    'topic' => $section,
-                    'difficulty' => $difficulty,
-                    'question' => "Fill in the blank: {$blanked}",
-                    'options' => [],
-                    'correctAnswer' => $kw,
-                    'acceptedAnswers' => array_values(array_unique([$kw, strtolower($kw), rtrim($kw, '()')])),
-                    'explanation' => "Source context ({$sourceRef}): \"{$sent}\"",
-                    'source_reference' => $sourceRef,
-                    'marking_criteria' => "Accept \"{$kw}\" (case-insensitive match).",
-                ];
+            // Otherwise blank out a whole meaningful domain word at word boundaries (never slice mid-word!)
+            if (preg_match_all('/\b([A-Za-z][A-Za-z0-9_-]{4,24})\b/', $sent, $kwMatches, PREG_OFFSET_CAPTURE)) {
+                $stopWords = ['which', 'there', 'their', 'these', 'those', 'where', 'between', 'through', 'across', 'because', 'designed', 'operates', 'using', 'based', 'across', 'divided', 'automatically', 'serves'];
+                $chosenKw = '';
+                foreach ($kwMatches[1] as $m) {
+                    $cand = $m[0];
+                    $off = $m[1];
+                    if ($off >= 10 && !in_array(strtolower($cand), $stopWords, true)) {
+                        $chosenKw = $cand;
+                        break;
+                    }
+                }
+                if ($chosenKw !== '') {
+                    $blanked = preg_replace('/\b' . preg_quote($chosenKw, '/') . '\b/', '________', $sent, 1);
+                    if ($blanked !== $sent && strpos($blanked, '________') !== false) {
+                        return [
+                            'question_type' => 'fill_in_blank',
+                            'topic' => $section,
+                            'difficulty' => $difficulty,
+                            'question' => "Fill in the blank: {$blanked}",
+                            'options' => [],
+                            'correctAnswer' => $chosenKw,
+                            'acceptedAnswers' => array_values(array_unique([$chosenKw, strtolower($chosenKw)])),
+                            'explanation' => "Source context ({$sourceRef}): \"{$sent}\"",
+                            'source_reference' => $sourceRef,
+                            'marking_criteria' => "Accept \"{$chosenKw}\" (case-insensitive match).",
+                        ];
+                    }
+                }
             }
             return null;
         }
