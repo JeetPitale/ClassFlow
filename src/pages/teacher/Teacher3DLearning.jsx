@@ -1113,7 +1113,7 @@ export default function Teacher3DLearning() {
                                   <div className="flex items-start justify-between gap-2">
                                     <h4 className="font-semibold text-sm leading-snug line-clamp-2">{cand.title}</h4>
                                     <Badge variant="outline" className="text-[10px] shrink-0">
-                                      {cand.match_score}% match
+                                      {Math.round(Number(cand.match_score || 0) <= 1 ? Number(cand.match_score || 0) * 100 : Number(cand.match_score || 0))}% match
                                     </Badge>
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
