@@ -91,23 +91,49 @@ class Learning3dSketchfabService
         ];
     }
 
+    private static function authorizedGet(string $url, string $token): array
+    {
+        $token = trim($token);
+        if (stripos($token, 'Bearer ') === 0 || stripos($token, 'Token ') === 0) {
+            return self::httpRequest($url, 'GET', [
+                'Authorization: ' . $token,
+                'User-Agent: ClassFlow3DLearning/1.0',
+            ]);
+        }
+
+        // Sketchfab personal API tokens from settings/password are 32-char hex and use "Token <token>";
+        // OAuth2 access tokens use "Bearer <token>". Try most-likely first, fall back cleanly on 401.
+        $schemes = preg_match('/^[a-f0-9]{32}$/i', $token) ? ['Token', 'Bearer'] : ['Bearer', 'Token'];
+        $res = self::httpRequest($url, 'GET', [
+            'Authorization: ' . $schemes[0] . ' ' . $token,
+            'User-Agent: ClassFlow3DLearning/1.0',
+        ]);
+        if ($res['code'] === 401) {
+            $retry = self::httpRequest($url, 'GET', [
+                'Authorization: ' . $schemes[1] . ' ' . $token,
+                'User-Agent: ClassFlow3DLearning/1.0',
+            ]);
+            if ($retry['code'] < 400 || $retry['code'] !== 401) {
+                return $retry;
+            }
+        }
+        return $res;
+    }
+
     public static function verifyAccessToken(string $token): array
     {
         $token = trim($token);
         if ($token === '') {
             return ['ok' => false, 'username' => '', 'error' => 'Empty Sketchfab token'];
         }
-        $res = self::httpRequest(self::API_BASE . '/me', 'GET', [
-            'Authorization: Bearer ' . $token,
-            'User-Agent: ClassFlow3DLearning/1.0',
-        ]);
+        $res = self::authorizedGet(self::API_BASE . '/me', $token);
         if ($res['code'] === 200 && !empty($res['json']['username'])) {
             return [
                 'ok' => true,
                 'username' => (string) ($res['json']['displayName'] ?: $res['json']['username']),
             ];
         }
-        return ['ok' => false, 'username' => '', 'error' => 'Sketchfab rejected authorization token (HTTP ' . $res['code'] . ')'];
+        return ['ok' => false, 'username' => '', 'error' => 'Sketchfab rejected authorization token (HTTP ' . $res['code'] . '). Check that you copied the API token cleanly without extra spaces.'];
     }
 
     public static function evaluateLicense(?array $license): array
@@ -403,10 +429,7 @@ class Learning3dSketchfabService
         }
 
         // 1. Verify license and downloadability strictly before requesting download link
-        $detailRes = self::httpRequest(self::API_BASE . '/models/' . rawurlencode($uid), 'GET', [
-            'Authorization: Bearer ' . $accessToken,
-            'User-Agent: ClassFlow3DLearning/1.0',
-        ]);
+        $detailRes = self::authorizedGet(self::API_BASE . '/models/' . rawurlencode($uid), $accessToken);
         if ($detailRes['code'] >= 400 || empty($detailRes['json']['uid'])) {
             return ['ok' => false, 'error' => 'Could not fetch Sketchfab model metadata (HTTP ' . $detailRes['code'] . ').'];
         }
@@ -422,12 +445,9 @@ class Learning3dSketchfabService
         }
 
         // 2. Official Download API endpoint (/v3/models/{uid}/download)
-        $dlRes = self::httpRequest(self::API_BASE . '/models/' . rawurlencode($uid) . '/download', 'GET', [
-            'Authorization: Bearer ' . $accessToken,
-            'User-Agent: ClassFlow3DLearning/1.0',
-        ]);
+        $dlRes = self::authorizedGet(self::API_BASE . '/models/' . rawurlencode($uid) . '/download', $accessToken);
         if ($dlRes['code'] === 401 || $dlRes['code'] === 403) {
-            return ['ok' => false, 'error' => 'Sketchfab OAuth token expired or lacks download permission. Please reconnect Sketchfab.'];
+            return ['ok' => false, 'error' => 'Sketchfab Download API returned HTTP ' . $dlRes['code'] . ': programmatic /download requests typically require a Sketchfab OAuth access token rather than a personal API key on standard accounts. You can download the .glb directly from Sketchfab and use "Existing Model -> Upload", or configure SKETCHFAB_CLIENT_ID / SKETCHFAB_CLIENT_SECRET.'];
         }
         if ($dlRes['code'] >= 400 || empty($dlRes['json'])) {
             return ['ok' => false, 'error' => 'Sketchfab Download API returned HTTP ' . $dlRes['code'] . '.'];
