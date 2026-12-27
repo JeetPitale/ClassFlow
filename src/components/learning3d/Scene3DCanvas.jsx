@@ -1497,7 +1497,7 @@ export default function Scene3DCanvas({
         <span className="bg-slate-900/75 px-2.5 py-1 rounded-md backdrop-blur">
           Orbit: Drag • Pan: Right-drag / 2-finger • Zoom: Scroll • Click hotspot labels
         </span>
-        {(sim.mode === 'pulse_roundtrip' || sim.mode === 'ir_obstacle_detect') && (
+        {(sceneSpec?.simulation?.mode === 'pulse_roundtrip' || sceneSpec?.simulation?.mode === 'ir_obstacle_detect') && (
           <span className="bg-amber-500/20 border border-amber-400/40 text-amber-200 px-2.5 py-1 rounded-md backdrop-blur">
             Tip: Drag the obstacle plate in 3D or adjust slider
           </span>
