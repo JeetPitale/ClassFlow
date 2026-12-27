@@ -364,6 +364,12 @@ elseif ($method === 'GET' && $uri === '/api/3d-learning/students')
     Learning3dController::assignableStudents();
 elseif ($method === 'POST' && $uri === '/api/3d-learning/lessons/generate')
     Learning3dController::generate();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/lessons/upload-model-lesson')
+    Learning3dController::createFromUploadedModel();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/lessons/from-sketchfab')
+    Learning3dController::createFromSketchfab();
+elseif ($method === 'POST' && $uri === '/api/3d-learning/sketchfab/search')
+    Learning3dController::searchSketchfabPublic();
 elseif ($method === 'GET' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)$/', $uri, $m))
     Learning3dController::show($m[1]);
 elseif ($method === 'PUT' && preg_match('/^\/api\/3d-learning\/lessons\/(\d+)$/', $uri, $m))

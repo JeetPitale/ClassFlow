@@ -116,8 +116,15 @@ async function loadGltfOrZipAsset(lessonId, assetMeta, blobUrlsToRevoke) {
   let rootGltfPath = '';
 
   const entries = Object.values(zip.files).filter((f) => !f.dir);
+  let totalUncompressed = 0;
   for (const entry of entries) {
-    const cleanName = entry.name.replace(/^\.?\//, '');
+    if (!entry.name || entry.name.startsWith('__MACOSX/') || entry.name.endsWith('/.DS_Store') || entry.name === '.DS_Store') {
+      continue;
+    }
+    if (entry.name.includes('..') || entry.name.includes('\\') || entry.name.startsWith('/') || entry.name.includes(':')) {
+      throw new Error(`Unsafe archive path rejected: ${entry.name}`);
+    }
+    const cleanName = entry.name.replace(/^\.\//, '');
     const ext = cleanName.split('.').pop()?.toLowerCase();
     const mime =
       ext === 'gltf' ? 'model/gltf+json' :
@@ -126,6 +133,10 @@ async function loadGltfOrZipAsset(lessonId, assetMeta, blobUrlsToRevoke) {
       (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg' :
       ext === 'webp' ? 'image/webp' : 'application/octet-stream';
     const b = await entry.async('blob');
+    totalUncompressed += b.size;
+    if (totalUncompressed > 41943040) {
+      throw new Error('Archive exceeds 40 MB safety limit.');
+    }
     const url = URL.createObjectURL(new Blob([b], { type: mime }));
     blobUrlsToRevoke.push(url);
     fileUrlMap.set(cleanName, url);
@@ -140,8 +151,13 @@ async function loadGltfOrZipAsset(lessonId, assetMeta, blobUrlsToRevoke) {
   }
 
   const baseDir = rootGltfPath.includes('/') ? rootGltfPath.slice(0, rootGltfPath.lastIndexOf('/') + 1) : '';
+  const failedResources = [];
   const manager = new THREE.LoadingManager();
   manager.setURLModifier((url) => {
+    if (/^(https?:|ftp:|file:|\/\/)/i.test(url) && !url.startsWith('blob:') && !url.startsWith('data:')) {
+      failedResources.push(url);
+      return '';
+    }
     const norm = decodeURIComponent(url.replace(/^blob:.*\//, '')).replace(/^\.?\//, '');
     if (fileUrlMap.has(norm)) return fileUrlMap.get(norm);
     if (baseDir && fileUrlMap.has(baseDir + norm)) return fileUrlMap.get(baseDir + norm);
@@ -149,9 +165,16 @@ async function loadGltfOrZipAsset(lessonId, assetMeta, blobUrlsToRevoke) {
     if (fileUrlMap.has(tail)) return fileUrlMap.get(tail);
     return url;
   });
+  manager.onError = (url) => {
+    failedResources.push(url);
+  };
 
   const loader = new GLTFLoader(manager);
-  return new Promise((resolve, reject) => loader.load(fileUrlMap.get(rootGltfPath), resolve, undefined, reject));
+  const gltf = await new Promise((resolve, reject) => loader.load(fileUrlMap.get(rootGltfPath), resolve, undefined, reject));
+  if (failedResources.length > 0) {
+    gltf.__textureWarnings = failedResources;
+  }
+  return gltf;
 }
 
 export default function Scene3DCanvas({
@@ -414,49 +437,247 @@ export default function Scene3DCanvas({
       baseMaterials.set(n.id, mat);
     });
 
-    // Import & normalize Sketchfab glTF archive / custom GLB, hiding overlapping procedural device parts cleanly
+    // Dynamic state bound to actual uploaded / imported GLB/glTF geometry
+    let uploadedAnimationMixer = null;
+    let uploadedRotaryParts = [];
+    let uploadedTurretParts = [];
+    let uploadedArmParts = [];
+    let uploadedPulseParts = [];
+    const uploadedMeshesById = new Map();
+    const uploadedMeshBaseEmissive = new Map();
+    const liveHotspotWorldPos = new Map();
+    const hotspotTargetMesh = new Map();
+    const meshUuidToHotspotId = new Map();
+    let dynamicSensorFrontX = null;
+    let dynamicWaveY = null;
+    let dynamicFlowCurve = null;
+    let dynamicFlowTube = null;
+
+    const rebuildFlowTrack = (pts) => {
+      if (!Array.isArray(pts) || pts.length < 2) return;
+      dynamicFlowCurve = new THREE.CatmullRomCurve3(pts.map((pt) => new THREE.Vector3(pt[0], pt[1], pt[2])));
+      if (dynamicFlowTube) {
+        dynamicFlowTube.geometry.dispose();
+        dynamicFlowTube.geometry = new THREE.TubeGeometry(dynamicFlowCurve, 48, 0.024, 8, false);
+      }
+    };
+
+    // Import & normalize Sketchfab glTF archive / custom GLB, binding animations & hotspots to actual geometry
     if (importedMeta && lessonId) {
       loadGltfOrZipAsset(lessonId, importedMeta, blobUrlsToRevoke)
         .then((gltf) => {
           if (disposed) return;
+          if (gltf.__textureWarnings?.length) {
+            setModelLoadError(`Some archive texture/external references failed to load cleanly.`);
+          }
           const modelRoot = gltf.scene;
-          const box = new THREE.Box3().setFromObject(modelRoot);
+          const forwardAxis = sim.forward_axis || sceneSpec?.metadata?.forward_axis || 'auto';
+          if (forwardAxis === '+z') modelRoot.rotation.y = Math.PI / 2;
+          else if (forwardAxis === '-z') modelRoot.rotation.y = -Math.PI / 2;
+          else if (forwardAxis === '-x') modelRoot.rotation.y = Math.PI;
+          modelRoot.updateMatrixWorld(true);
+
+          const rawBox = new THREE.Box3().setFromObject(modelRoot);
           const sizeVec = new THREE.Vector3();
-          box.getSize(sizeVec);
+          rawBox.getSize(sizeVec);
           const maxDim = Math.max(0.01, sizeVec.x, sizeVec.y, sizeVec.z);
 
-          // Fit scale and placement neatly onto the active simulation rig!
           const targetSpan = sim.mode === 'ir_obstacle_detect' || sim.mode === 'pulse_roundtrip' ? 2.1 : 3.2;
           const scale = targetSpan / maxDim;
           modelRoot.scale.setScalar(scale);
+          modelRoot.updateMatrixWorld(true);
 
-          const scaledBox = new THREE.Box3().setFromObject(modelRoot);
+          const preBox = new THREE.Box3().setFromObject(modelRoot);
           const center = new THREE.Vector3();
-          scaledBox.getCenter(center);
+          preBox.getCenter(center);
 
           if (sim.mode === 'ir_obstacle_detect') {
-            modelRoot.position.set(-1.55 - center.x, -scaledBox.min.y + 0.45, -center.z);
+            modelRoot.position.set(-1.55 - center.x, -preBox.min.y + 0.45, -center.z);
           } else if (sim.mode === 'pulse_roundtrip') {
-            modelRoot.position.set(-2.05 - center.x, -scaledBox.min.y + 0.15, -center.z);
+            modelRoot.position.set(-2.05 - center.x, -preBox.min.y + 0.15, -center.z);
           } else if (sim.mode === 'circuit_blink') {
-            modelRoot.position.set(-center.x, -scaledBox.min.y + 0.05, -center.z);
+            modelRoot.position.set(-0.35 - center.x, -preBox.min.y + 0.05, -center.z);
           } else {
-            modelRoot.position.set(-center.x, -scaledBox.min.y + 0.02, -center.z);
+            modelRoot.position.set(-center.x, -preBox.min.y + 0.02, -center.z);
           }
+          modelRoot.updateMatrixWorld(true);
 
           rootGroup.add(modelRoot);
 
-          // Hide replaced hardware procedural nodes while preserving interactive bench/obstacle/LED rig
+          const scaledBox = new THREE.Box3().setFromObject(modelRoot);
+          const scaledCenter = new THREE.Vector3();
+          const scaledSize = new THREE.Vector3();
+          scaledBox.getCenter(scaledCenter);
+          scaledBox.getSize(scaledSize);
+
+          // Hide replaced hardware procedural nodes while keeping auxiliary bench/obstacle/LED props visible
           nodeMap.forEach((obj, nid) => {
             if (!keepVisibleWhenImported.has(nid)) {
               obj.visible = false;
+            }
+          });
+
+          // Ensure external virtual LED & obstacle clear wide/tall uploaded models without clipping
+          if (sim.mode === 'circuit_blink' && scaledBox.max.x > 1.75) {
+            const dx = (scaledBox.max.x + 0.75) - 2.65;
+            ['mini_breadboard', 'resistor_220', 'virtual_led', 'virtual_led_base'].forEach((pid) => {
+              const pObj = nodeMap.get(pid);
+              if (pObj) pObj.position.x += dx;
+            });
+          }
+
+          if (sim.mode === 'ir_obstacle_detect' || sim.mode === 'pulse_roundtrip') {
+            dynamicSensorFrontX = Math.max(-1.6, Math.min(-0.08, scaledBox.max.x + 0.04));
+            dynamicWaveY = Math.max(0.45, Math.min(1.5, scaledCenter.y));
+          }
+
+          // Traverse uploaded meshes: enable shadows, clicking, single-mesh highlighting, and semantic motion classification
+          let meshIdx = 0;
+          const allUploadedMeshes = [];
+          modelRoot.traverse((child) => {
+            if (!child.isMesh) return;
+            meshIdx++;
+            child.castShadow = true;
+            child.receiveShadow = true;
+            const nodeId = `uploaded_mesh_${meshIdx}`;
+            child.userData.nodeId = nodeId;
+            child.userData.meshName = child.name || nodeId;
+
+            // Clone single mesh materials so clicking/highlighting one uploaded part stays localized
+            if (Array.isArray(child.material)) {
+              child.material = child.material.map((m) => (m?.clone ? m.clone() : m));
+            } else if (child.material?.clone) {
+              child.material = child.material.clone();
+            }
+            const primMat = Array.isArray(child.material) ? child.material[0] : child.material;
+            if (primMat?.emissive) {
+              uploadedMeshBaseEmissive.set(child.uuid, {
+                emissive: primMat.emissive.clone(),
+                intensity: primMat.emissiveIntensity ?? 0,
+              });
+            }
+
+            clickableMeshes.push(child);
+            uploadedMeshesById.set(nodeId, child);
+            allUploadedMeshes.push(child);
+
+            const fullLabel = `${child.name || ''} ${child.parent?.name || ''}`;
+            if (/(rotor|shaft|impeller|blade|fan|wheel|gear|propeller|turbine|pulley|armature|spindle|crank)/i.test(fullLabel)) {
+              uploadedRotaryParts.push(child);
+            }
+            if (/(turret|head|scanner|lidar|cap)/i.test(fullLabel)) {
+              uploadedTurretParts.push(child);
+            }
+            if (/(arm|boom|forearm|wrist|grip|claw|effector|joint|shoulder|elbow)/i.test(fullLabel)) {
+              uploadedArmParts.push(child);
+            }
+            if (/(heart|valve|ventricle|atrium|diaphragm|piston|core|coil|emitter|led|diode)/i.test(fullLabel)) {
+              uploadedPulseParts.push(child);
+            }
+          });
+
+          // Bind native glTF animations if present
+          if (Array.isArray(gltf.animations) && gltf.animations.length > 0) {
+            uploadedAnimationMixer = new THREE.AnimationMixer(modelRoot);
+            gltf.animations.forEach((clip) => {
+              uploadedAnimationMixer.clipAction(clip).play();
+            });
+          }
+
+          // For rotary_mechanical with a single fused uploaded mesh, mount a coupled coaxial output indicator shaft
+          if (sim.mode === 'rotary_mechanical' && uploadedRotaryParts.length === 0 && !uploadedAnimationMixer) {
+            const shaftGroup = new THREE.Group();
+            shaftGroup.position.set(scaledBox.max.x + 0.35, scaledCenter.y, scaledCenter.z);
+            const rod = new THREE.Mesh(
+              new THREE.CylinderGeometry(0.06, 0.06, 0.72, 16),
+              new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.88, roughness: 0.2 })
+            );
+            rod.rotation.z = Math.PI / 2;
+            const spoke1 = new THREE.Mesh(
+              new THREE.BoxGeometry(0.06, 0.65, 0.14),
+              new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.5, roughness: 0.35 })
+            );
+            spoke1.position.x = 0.28;
+            const spoke2 = new THREE.Mesh(
+              new THREE.BoxGeometry(0.06, 0.14, 0.65),
+              new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.5, roughness: 0.35 })
+            );
+            spoke2.position.x = 0.28;
+            shaftGroup.add(rod, spoke1, spoke2);
+            rootGroup.add(shaftGroup);
+            uploadedRotaryParts.push(shaftGroup);
+          }
+
+          // Bind dynamic flow path directly to uploaded model bounds
+          if (sim.mode === 'circuit_blink') {
+            const ledPos = nodeMap.get('virtual_led')?.position || new THREE.Vector3(scaledBox.max.x + 0.9, 0.42, -0.8);
+            rebuildFlowTrack([
+              [scaledBox.min.x + 0.2, scaledCenter.y, scaledCenter.z - 0.3],
+              [scaledCenter.x, scaledCenter.y + 0.15, scaledCenter.z],
+              [scaledBox.max.x - 0.2, scaledCenter.y + 0.1, scaledBox.min.z],
+              [ledPos.x, ledPos.y, ledPos.z],
+              [scaledCenter.x, scaledBox.min.y + 0.25, scaledBox.max.z],
+            ]);
+          } else if (sim.mode === 'rotary_mechanical' || sim.mode === 'optical_rays' || sim.mode === 'circuit_flow' || sim.mode === 'process_flow') {
+            rebuildFlowTrack([
+              [scaledBox.min.x - 0.35, scaledCenter.y, scaledCenter.z],
+              [scaledBox.min.x + scaledSize.x * 0.25, scaledCenter.y + scaledSize.y * 0.12, scaledCenter.z + 0.18],
+              [scaledCenter.x, scaledCenter.y + scaledSize.y * 0.18, scaledCenter.z],
+              [scaledBox.max.x - scaledSize.x * 0.25, scaledCenter.y + scaledSize.y * 0.12, scaledCenter.z - 0.18],
+              [scaledBox.max.x + 0.42, scaledCenter.y, scaledCenter.z],
+            ]);
+          }
+
+          // Anchor hotspots onto matched sub-mesh bounding centers or clamped surface positions of uploaded model
+          const hsList = Array.isArray(sceneSpec?.hotspots) ? sceneSpec.hotspots : [];
+          hsList.forEach((hs, idx) => {
+            if (hs.node_id === 'target_obstacle' || hs.node_id === 'virtual_led') {
+              return;
+            }
+            let matchedMesh = null;
+            if (hs.target_mesh_name) {
+              const targetLower = hs.target_mesh_name.toLowerCase();
+              matchedMesh = allUploadedMeshes.find((m) => (m.userData.meshName || '').toLowerCase() === targetLower)
+                || allUploadedMeshes.find((m) => (m.userData.meshName || '').toLowerCase().includes(targetLower));
+            }
+            if (matchedMesh) {
+              const mb = new THREE.Box3().setFromObject(matchedMesh);
+              const mc = new THREE.Vector3();
+              mb.getCenter(mc);
+              liveHotspotWorldPos.set(hs.id, mc);
+              hotspotTargetMesh.set(hs.id, matchedMesh);
+              meshUuidToHotspotId.set(matchedMesh.uuid, hs.id);
+            } else {
+              // Anchor proportionally onto actual uploaded model bounding box rather than hardcoded coordinates
+              const p = Array.isArray(hs.position) ? hs.position : [0, 0.5, 0];
+              const clamped = new THREE.Vector3(
+                Math.max(scaledBox.min.x, Math.min(scaledBox.max.x, scaledCenter.x + (p[0] || 0) * Math.min(1, scaledSize.x / 2.2))),
+                Math.max(scaledBox.min.y + 0.1, Math.min(scaledBox.max.y, scaledBox.min.y + scaledSize.y * (0.28 + ((idx % 3) * 0.25)))),
+                Math.max(scaledBox.min.z, Math.min(scaledBox.max.z, scaledCenter.z + (p[2] || 0) * Math.min(1, scaledSize.z / 2.2)))
+              );
+              liveHotspotWorldPos.set(hs.id, clamped);
+              if (allUploadedMeshes.length > 0) {
+                const nearest = allUploadedMeshes.reduce((best, cur) => {
+                  const cb = new THREE.Box3().setFromObject(cur);
+                  const cc = new THREE.Vector3();
+                  cb.getCenter(cc);
+                  const d = cc.distanceTo(clamped);
+                  return !best || d < best.d ? { mesh: cur, d } : best;
+                }, null);
+                if (nearest?.mesh) {
+                  hotspotTargetMesh.set(hs.id, nearest.mesh);
+                  if (!meshUuidToHotspotId.has(nearest.mesh.uuid)) {
+                    meshUuidToHotspotId.set(nearest.mesh.uuid, hs.id);
+                  }
+                }
+              }
             }
           });
         })
         .catch((err) => {
           console.error('Failed to parse 3D model archive:', err);
           if (!disposed) {
-            setModelLoadError('Imported 3D model could not be parsed cleanly; displaying matched fallback geometry.');
+            setModelLoadError('Uploaded/imported 3D model could not be decoded cleanly.');
           }
         });
     }
@@ -486,11 +707,32 @@ export default function Scene3DCanvas({
     let flowTube = null;
     const flowParticles = [];
     if (flowCurve) {
+      dynamicFlowCurve = flowCurve;
       flowTube = new THREE.Mesh(
         new THREE.TubeGeometry(flowCurve, 48, 0.024, 8, false),
         new THREE.MeshBasicMaterial({ color: new THREE.Color(sim.particle_color || '#38BDF8'), transparent: true, opacity: 0.35 })
       );
       flowTube.visible = false;
+      dynamicFlowTube = flowTube;
+      rootGroup.add(flowTube);
+
+      const pGeo = new THREE.SphereGeometry(0.055, 12, 10);
+      const pMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(sim.particle_color || '#FACC15') });
+      for (let i = 0; i < 6; i++) {
+        const pm = new THREE.Mesh(pGeo, pMat);
+        pm.visible = false;
+        rootGroup.add(pm);
+        flowParticles.push(pm);
+      }
+    } else {
+      // Ensure uploaded existing models without initial procedural flow_path still allocate reusable dynamic stream props
+      dynamicFlowCurve = new THREE.CatmullRomCurve3([new THREE.Vector3(-1.4, 0.8, 0), new THREE.Vector3(1.4, 0.8, 0)]);
+      flowTube = new THREE.Mesh(
+        new THREE.TubeGeometry(dynamicFlowCurve, 48, 0.024, 8, false),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(sim.particle_color || '#38BDF8'), transparent: true, opacity: 0.35 })
+      );
+      flowTube.visible = false;
+      dynamicFlowTube = flowTube;
       rootGroup.add(flowTube);
 
       const pGeo = new THREE.SphereGeometry(0.055, 12, 10);
@@ -621,9 +863,28 @@ export default function Scene3DCanvas({
         raycaster.setFromCamera(pointer, camera);
         const hits = raycaster.intersectObjects(clickableMeshes.filter((m) => m.visible), false);
         if (hits.length > 0) {
-          const nid = hits[0].object.userData.nodeId;
+          const hitObj = hits[0].object;
+          const nid = hitObj.userData.nodeId;
+          const directUploadedHs = meshUuidToHotspotId.get(hitObj.uuid);
+          if (directUploadedHs) {
+            callbacksRef.current.onSelectHotspot?.(directUploadedHs);
+            return;
+          }
           const matchHs = (sceneSpec?.hotspots || []).find((h) => h.node_id === nid);
-          if (matchHs) callbacksRef.current.onSelectHotspot?.(matchHs.id);
+          if (matchHs) {
+            callbacksRef.current.onSelectHotspot?.(matchHs.id);
+          } else if (hits[0].point && liveHotspotWorldPos.size > 0) {
+            let bestHs = null;
+            let bestDist = Infinity;
+            liveHotspotWorldPos.forEach((posVec, hid) => {
+              const d = posVec.distanceTo(hits[0].point);
+              if (d < bestDist) {
+                bestDist = d;
+                bestHs = hid;
+              }
+            });
+            if (bestHs) callbacksRef.current.onSelectHotspot?.(bestHs);
+          }
         }
       }
     };
@@ -665,6 +926,30 @@ export default function Scene3DCanvas({
       }
 
       const selectedHs = (sceneSpec?.hotspots || []).find((h) => h.id === selectedHotspotRef.current);
+      const highlightedUploadedMesh = selectedHs ? hotspotTargetMesh.get(selectedHs.id) : null;
+
+      if (uploadedAnimationMixer && playing) {
+        uploadedAnimationMixer.update(dt * speed);
+      }
+
+      uploadedMeshBaseEmissive.forEach((baseInfo, uuid) => {
+        // Reset uploaded mesh emissive before highlighting the active part
+        clickableMeshes.forEach((cm) => {
+          if (cm.uuid === uuid) {
+            const mat = Array.isArray(cm.material) ? cm.material[0] : cm.material;
+            if (mat?.emissive) {
+              if (highlightedUploadedMesh && cm.uuid === highlightedUploadedMesh.uuid) {
+                mat.emissive.setHex(0x38bdf8);
+                mat.emissiveIntensity = 0.55 + 0.2 * Math.sin(now * 0.006);
+              } else {
+                mat.emissive.copy(baseInfo.emissive);
+                mat.emissiveIntensity = baseInfo.intensity;
+              }
+            }
+          }
+        });
+      });
+
       baseMaterials.forEach((mat, nid) => {
         const obj = nodeMap.get(nid);
         if (!obj) return;
@@ -698,12 +983,13 @@ export default function Scene3DCanvas({
         });
         ledLight.intensity = pinHigh ? 2.4 : 0;
 
-        if (flowTube) flowTube.visible = curMode === 'play';
+        const activeCurve = dynamicFlowCurve || flowCurve;
+        if (flowTube && activeCurve) flowTube.visible = curMode === 'play';
         flowParticles.forEach((pm, i) => {
-          if (flowCurve && curMode === 'play' && pinHigh) {
+          if (activeCurve && curMode === 'play' && pinHigh) {
             pm.visible = true;
             const u = ((now * 0.0008 * speed) + i / flowParticles.length) % 1;
-            pm.position.copy(flowCurve.getPointAt(u));
+            pm.position.copy(activeCurve.getPointAt(u));
           } else {
             pm.visible = false;
           }
@@ -727,7 +1013,8 @@ export default function Scene3DCanvas({
           nodeMap.get('target_obstacle').position.x = distanceToTargetX(sim, obsPos);
         }
 
-        const sensorX = Number(sim.sensor_front_x ?? -0.32);
+        const sensorX = dynamicSensorFrontX ?? Number(sim.sensor_front_x ?? -0.32);
+        const waveY = dynamicWaveY ?? 0.62;
         const targetObj = nodeMap.get('target_obstacle');
         const targetX = targetObj ? targetObj.position.x - 0.10 : 0.65;
 
@@ -753,14 +1040,14 @@ export default function Scene3DCanvas({
             if (sub >= 0 && sub <= 0.48) {
               const frac = sub / 0.48;
               w.visible = true;
-              w.position.set(sensorX + (targetX - sensorX) * frac, 0.62, 0.24);
+              w.position.set(sensorX + (targetX - sensorX) * frac, waveY, 0.24);
             } else {
               w.visible = false;
             }
           });
 
           if (localPhase >= 0.44 && localPhase <= 0.58) {
-            impactRing.position.set(targetX - 0.01, 0.62, 0);
+            impactRing.position.set(targetX - 0.01, waveY, 0);
             impactRing.material.opacity = (detected ? 0.9 : 0.35) * (1 - Math.abs(localPhase - 0.51) / 0.07);
           } else {
             impactRing.material.opacity = 0;
@@ -771,7 +1058,7 @@ export default function Scene3DCanvas({
             if (sub >= 0 && sub <= 0.46 && (detected || sub < 0.25)) {
               const frac = sub / 0.46;
               w.visible = true;
-              w.position.set(targetX + (sensorX - targetX) * frac, 0.62, -0.24);
+              w.position.set(targetX + (sensorX - targetX) * frac, waveY, -0.24);
             } else {
               w.visible = false;
             }
@@ -805,7 +1092,8 @@ export default function Scene3DCanvas({
           nodeMap.get('target_obstacle').position.x = distanceToTargetX(sim, dist);
         }
 
-        const sensorX = Number(sim.sensor_front_x ?? -1.55);
+        const sensorX = dynamicSensorFrontX ?? Number(sim.sensor_front_x ?? -1.55);
+        const waveY = dynamicWaveY ?? (sim.medium === 'sound' ? 0.85 : 0.56);
         const targetObj = nodeMap.get('target_obstacle');
         const targetX = targetObj ? targetObj.position.x - 0.12 : 1.0;
 
@@ -816,6 +1104,11 @@ export default function Scene3DCanvas({
 
         if (sim.turret_node && nodeMap.has(sim.turret_node) && playing) {
           nodeMap.get(sim.turret_node).rotation.z += dt * 1.4 * speed;
+        }
+        if (playing && uploadedTurretParts.length > 0) {
+          uploadedTurretParts.forEach((tp) => {
+            tp.rotation.y += dt * 1.6 * speed;
+          });
         }
 
         const cycleSec = 2.6;
@@ -834,7 +1127,6 @@ export default function Scene3DCanvas({
 
         const emitterZ = sim.medium === 'sound' ? -0.56 : -0.18;
         const receiverZ = sim.medium === 'sound' ? 0.56 : 0.20;
-        const waveY = sim.medium === 'sound' ? 0.85 : 0.56;
 
         const showWaves = curMode === 'play' && (playing || localPhase > 0);
         if (!showWaves) {
@@ -934,6 +1226,11 @@ export default function Scene3DCanvas({
         if (arm2 && playing) {
           arm2.rotation.y = 0.25 * Math.sin(now * 0.0018 * speed * beltSpeed);
         }
+        if (uploadedArmParts.length > 0 && playing) {
+          uploadedArmParts.forEach((ap, idx) => {
+            ap.rotation.y = 0.35 * Math.sin(now * 0.0022 * speed * beltSpeed + idx * 0.45);
+          });
+        }
 
         telemetry = {
           mode: 'robotic_sorting',
@@ -954,13 +1251,17 @@ export default function Scene3DCanvas({
             const obj = nodeMap.get(nid);
             if (obj) obj.rotation.x += angularStep;
           });
+          uploadedRotaryParts.forEach((part) => {
+            part.rotation.x += angularStep;
+          });
         }
-        if (flowTube) flowTube.visible = curMode === 'play';
+        const activeCurve = dynamicFlowCurve || flowCurve;
+        if (flowTube && activeCurve) flowTube.visible = curMode === 'play';
         flowParticles.forEach((pm, i) => {
-          if (flowCurve && curMode === 'play' && (playing || localPhase > 0) && driveV > 0) {
+          if (activeCurve && curMode === 'play' && (playing || localPhase > 0) && driveV > 0) {
             pm.visible = true;
             const u = ((now * 0.00045 * speed * Math.max(0.4, driveV / 12)) + i / flowParticles.length) % 1;
-            pm.position.copy(flowCurve.getPointAt(u));
+            pm.position.copy(activeCurve.getPointAt(u));
           } else {
             pm.visible = false;
           }
@@ -978,11 +1279,12 @@ export default function Scene3DCanvas({
         const mag = Number(params.magnification ?? 40);
         const cycleSec = 2.4;
         if (playing) localPhase = (localPhase + (dt * speed) / cycleSec) % 1;
-        if (flowTube) flowTube.visible = curMode === 'play';
+        const activeCurve = dynamicFlowCurve || flowCurve;
+        if (flowTube && activeCurve) flowTube.visible = curMode === 'play';
         flowParticles.forEach((pm, i) => {
-          if (flowCurve && curMode === 'play' && (playing || localPhase > 0)) {
+          if (activeCurve && curMode === 'play' && (playing || localPhase > 0)) {
             pm.visible = true;
-            pm.position.copy(flowCurve.getPointAt(((now * 0.0006 * speed) + i / flowParticles.length) % 1));
+            pm.position.copy(activeCurve.getPointAt(((now * 0.0006 * speed) + i / flowParticles.length) % 1));
           } else {
             pm.visible = false;
           }
@@ -998,16 +1300,23 @@ export default function Scene3DCanvas({
         if (sim.pulse_node && nodeMap.has(sim.pulse_node)) {
           nodeMap.get(sim.pulse_node).scale.setScalar(curMode === 'play' ? 1 + 0.09 * Math.sin(localPhase * Math.PI * 2) : 1);
         }
+        if (curMode === 'play' && uploadedPulseParts.length > 0) {
+          const pulseScale = 1 + 0.06 * Math.sin(localPhase * Math.PI * 2);
+          uploadedPulseParts.forEach((pp) => {
+            pp.scale.setScalar(pulseScale);
+          });
+        }
         if (sim.mode === 'circuit_flow') {
           const loadMat = baseMaterials.get('output_load');
           if (loadMat) loadMat.emissiveIntensity = curMode === 'play' ? Math.min(2.0, (voltage / 5) * 0.9) : 0.15;
           ledLight.intensity = curMode === 'play' ? Math.min(2.2, voltage * 0.3) : 0;
         }
-        if (flowTube) flowTube.visible = curMode === 'play';
+        const activeCurve = dynamicFlowCurve || flowCurve;
+        if (flowTube && activeCurve) flowTube.visible = curMode === 'play';
         flowParticles.forEach((pm, i) => {
-          if (flowCurve && curMode === 'play' && (playing || localPhase > 0)) {
+          if (activeCurve && curMode === 'play' && (playing || localPhase > 0)) {
             pm.visible = true;
-            pm.position.copy(flowCurve.getPointAt(((now * 0.0005 * speed * Math.max(0.4, rate)) + i / flowParticles.length) % 1));
+            pm.position.copy(activeCurve.getPointAt(((now * 0.0005 * speed * Math.max(0.4, rate)) + i / flowParticles.length) % 1));
           } else {
             pm.visible = false;
           }
@@ -1036,10 +1345,14 @@ export default function Scene3DCanvas({
         const w = renderer.domElement.clientWidth;
         const h = renderer.domElement.clientHeight;
         const nextProjected = sceneSpec.hotspots.map((hs, idx) => {
+          const liveVec = liveHotspotWorldPos.get(hs.id);
           const p = hs.position || [0, 1, 0];
-          const v = new THREE.Vector3(p[0], p[1], p[2]);
+          const v = liveVec ? liveVec.clone() : new THREE.Vector3(p[0], p[1], p[2]);
           if (hs.node_id === 'target_obstacle' && nodeMap.has('target_obstacle')) {
             v.x = nodeMap.get('target_obstacle').position.x;
+          } else if (hs.node_id === 'virtual_led' && nodeMap.has('virtual_led')) {
+            const vp = nodeMap.get('virtual_led').position;
+            v.set(vp.x, vp.y + 0.25, vp.z);
           }
           v.project(camera);
           const visible = v.z < 1 && v.x >= -1.05 && v.x <= 1.05 && v.y >= -1.05 && v.y <= 1.05;

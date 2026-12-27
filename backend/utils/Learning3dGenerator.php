@@ -411,6 +411,259 @@ class Learning3dGenerator
         ]);
     }
 
+    /**
+     * Standalone Educational Generator for Existing Uploaded Geometry (GLB / glTF / ZIP)
+     * OR Direct Sketchfab OAuth Imports:
+     * - Never overwrites or substitutes the uploaded 3D mesh with procedural shapes.
+     * - Infers domain / variant educational knowledge from confirmed name, variant, and sub-mesh names.
+     * - Binds hotspots and working-principle animation metadata directly to the uploaded model's geometry & bounds.
+     */
+    public static function runForExistingModel(string $objectName, array $options = []): array
+    {
+        $objectName = trim($objectName);
+        $variantText = trim((string) ($options['board_version'] ?? $options['variant'] ?? ''));
+        $manufacturer = trim((string) ($options['manufacturer'] ?? ''));
+        $modelNumber = trim((string) ($options['model_number'] ?? ''));
+        $teacherHint = trim((string) ($options['teacher_hint'] ?? ''));
+        $forceCategory = trim((string) ($options['confirmed_category'] ?? $options['object_category'] ?? ''));
+        $reconMode = trim((string) ($options['reconstruction_mode'] ?? 'uploaded_existing_model'));
+        $forwardAxis = self::sanitizeForwardAxis((string) ($options['forward_axis'] ?? 'auto'));
+        $inspection = is_array($options['model_inspection'] ?? null) ? $options['model_inspection'] : [];
+        $meshSummaries = is_array($inspection['meshes'] ?? null) ? $inspection['meshes'] : [];
+        $nodeNames = is_array($options['node_names'] ?? null) ? $options['node_names'] : [];
+        $primaryAssetId = !empty($options['primary_photo_asset_id']) ? (int) $options['primary_photo_asset_id'] : null;
+
+        $descriptorBundle = trim($objectName . ' ' . $variantText . ' ' . $modelNumber . ' ' . $teacherHint);
+        $meshHintText = implode(' ', array_slice(array_merge(
+            $nodeNames,
+            array_map(fn($m) => (string) ($m['name'] ?? ''), $meshSummaries)
+        ), 0, 25));
+
+        $matchedVariant = Learning3dBlueprintLibrary::matchRegistryKey($objectName, [
+            'manufacturer' => $manufacturer,
+            'model_number' => $modelNumber,
+            'board_version' => $variantText,
+            'filenames' => $meshHintText . ' ' . ($options['model_filename'] ?? ''),
+        ]);
+
+        $context = [
+            'photo_count' => !empty($options['photo_count']) ? (int) $options['photo_count'] : 0,
+            'primary_asset_id' => $primaryAssetId,
+            'manufacturer' => $manufacturer,
+            'model_number' => $modelNumber,
+            'board_version' => $variantText,
+            'teacher_hint' => $teacherHint,
+            'category' => $forceCategory,
+            'needs_confirmation' => false,
+        ];
+
+        if ($matchedVariant !== null && $forceCategory === '') {
+            $lessonData = Learning3dBlueprintLibrary::getVerifiedLessonSpec($matchedVariant, $context);
+            $lessonData['object_name'] = $objectName;
+            if ($variantText !== '' && stripos($lessonData['title'], $variantText) === false) {
+                $lessonData['title'] = "{$objectName} ({$variantText}) — Interactive 3D Lab";
+            } else {
+                $lessonData['title'] = "{$objectName} — Interactive 3D Working Lab";
+            }
+        } else {
+            $context['external_summary'] = self::fetchWikipediaSummary($objectName);
+            $lessonData = Learning3dBlueprintLibrary::synthesizeGeneralLesson($descriptorBundle ?: $objectName, $context);
+            $lessonData['object_name'] = $objectName;
+            $lessonData['title'] = $variantText !== ''
+                ? "{$objectName} ({$variantText}) — Interactive 3D Lab"
+                : "{$objectName} — Interactive 3D Working Lab";
+            if ($matchedVariant !== null) {
+                $lessonData['variant_key'] = $matchedVariant;
+            }
+        }
+
+        // Uploaded/imported real 3D geometry is authoritative (not a synthesized approximation!)
+        $lessonData['reconstruction_mode'] = $reconMode;
+        $lessonData['is_approximation'] = false;
+        $lessonData['approximation_note'] = $reconMode === 'sketchfab_imported_gltf'
+            ? 'Verified Sketchfab glTF/GLB asset imported via official Download API with interactive working-principle demonstration bound directly to the model geometry.'
+            : 'Teacher-uploaded 3D geometry (.glb/.gltf/archive) preserved directly without mesh substitution; educational explanation, hotspots, and working demonstration are bound to this uploaded model.';
+
+        self::bindHotspotsAndSimulationToGeometry($lessonData, $inspection, $nodeNames, $forwardAxis, $reconMode);
+
+        $meshCount = (int) ($options['mesh_count'] ?? count($meshSummaries));
+        $textureCount = (int) ($options['texture_count'] ?? 0);
+        $log = [
+            [
+                'step' => 'model_validation',
+                'status' => 'completed',
+                'detail' => "Validated geometry asset (" . ($meshCount > 0 ? "{$meshCount} mesh(es)" : 'verified primitives') . ($textureCount > 0 ? ", {$textureCount} texture(s)" : '') . ") with safe archive/URI checks.",
+            ],
+            [
+                'step' => 'identity_and_curriculum_synthesis',
+                'status' => 'completed',
+                'detail' => "Generated curriculum summary, component hotspots, and simulation mode '" . ($lessonData['scene_spec']['simulation']['mode'] ?? 'process_flow') . "' for \"{$objectName}\".",
+            ],
+            [
+                'step' => 'geometry_animation_binding',
+                'status' => 'completed',
+                'detail' => "Bound interactive controls, ray/part anchors, and animation targets directly to uploaded 3D geometry.",
+            ],
+        ];
+
+        $attr = is_array($options['attribution'] ?? null) ? $options['attribution'] : [
+            'provider' => 'Teacher Uploaded 3D Model',
+            'model_title' => $objectName . ($variantText !== '' ? " ({$variantText})" : ''),
+            'license_label' => 'Teacher Provided Educational Asset',
+            'license_requirements' => 'Private to teacher lesson & authorized students inside 3D Learning.',
+        ];
+
+        return array_merge($lessonData, [
+            'manufacturer' => $manufacturer,
+            'model_number' => $modelNumber,
+            'board_version' => $variantText,
+            'variant_key' => $lessonData['variant_key'] ?? ($matchedVariant ?: 'uploaded_custom'),
+            'recognition_confidence' => 1.0,
+            'recognition_provider' => $reconMode === 'sketchfab_imported_gltf' ? 'sketchfab_confirmed_identity' : 'teacher_uploaded_model',
+            'recognition_status' => 'confirmed',
+            'candidates' => [],
+            'candidate_assets' => [],
+            'attribution' => $attr,
+            'generation_log' => $log,
+            'generation_status' => 'succeeded',
+            'generation_error' => null,
+            'audit_status' => 'ok',
+            'audit_notes' => 'Uploaded geometry preserved directly without substitution.',
+        ]);
+    }
+
+    private static function sanitizeForwardAxis(string $axis): string
+    {
+        $a = strtolower(trim($axis));
+        return in_array($a, ['auto', '+x', '-x', '+z', '-z'], true) ? $a : 'auto';
+    }
+
+    private static function bindHotspotsAndSimulationToGeometry(
+        array &$lessonData,
+        array $inspection,
+        array $nodeNames,
+        string $forwardAxis,
+        string $reconMode
+    ): void {
+        if (!isset($lessonData['scene_spec']['metadata'])) {
+            $lessonData['scene_spec']['metadata'] = [];
+        }
+        $meta = &$lessonData['scene_spec']['metadata'];
+        $meta['uploaded_geometry_preserved'] = true;
+        $meta['is_approximation'] = false;
+        $meta['approximation_note'] = $lessonData['approximation_note'];
+        $meta['forward_axis'] = $forwardAxis;
+        $meta['model_inspection'] = $inspection;
+        if (!empty($lessonData['scene_spec']['simulation'])) {
+            $lessonData['scene_spec']['simulation']['bind_to_uploaded_geometry'] = true;
+            $lessonData['scene_spec']['simulation']['forward_axis'] = $forwardAxis;
+            $lessonData['scene_spec']['simulation']['has_embedded_animations'] = !empty($inspection['has_animations']);
+        }
+
+        // Remove photo_reference billboard node from generic synthesizer when authentic 3D mesh is present
+        if (!empty($lessonData['scene_spec']['geometry_nodes'])) {
+            $lessonData['scene_spec']['geometry_nodes'] = array_values(array_filter(
+                $lessonData['scene_spec']['geometry_nodes'],
+                fn($n) => ($n['id'] ?? '') !== 'photo_reference'
+            ));
+        }
+
+        // Semantic keyword map to bind generated educational hotspots directly onto real uploaded mesh names/centers
+        $meshList = is_array($inspection['meshes'] ?? null) ? $inspection['meshes'] : [];
+        if (empty($meshList) && !empty($nodeNames)) {
+            foreach ($nodeNames as $nn) {
+                $meshList[] = ['name' => $nn, 'center' => null];
+            }
+        }
+
+        $keywordRules = [
+            'usb' => ['usb', 'ch340', 'cp210', 'type-b', 'type_b', 'port', 'connector', 'serial'],
+            'mcu' => ['atmega', 'mcu', 'cpu', 'chip', 'ic', 'microcontroller', 'processor', 'tqfp', 'dip'],
+            'pwr' => ['power', 'jack', 'barrel', 'vin', 'vcc', 'reg', 'ams1117', 'cap', 'capacitor', 'battery'],
+            'digital' => ['digital', 'header', 'pin', 'gpio', 'd0', 'd13'],
+            'analog' => ['analog', 'adc', 'a0', 'a5'],
+            'tx' => ['tx', 'emit', 'emitter', 'ir_led', 'trigger', 'clear', 'transmitter'],
+            'rx' => ['rx', 'recv', 'receiver', 'photodiode', 'echo', 'black', 'detector'],
+            'lm393' => ['lm393', 'comparator', 'ic', 'opamp'],
+            'pot' => ['pot', 'trimmer', 'vr', 'resistor', 'sensitivity', 'screw', 'dial'],
+            'pins' => ['pin', 'header', 'out', 'gnd', 'vcc'],
+            'turret' => ['turret', 'head', 'rotor', 'lidar', 'laser', 'scanner', 'spin', 'cap'],
+            'rotor' => ['rotor', 'shaft', 'impeller', 'blade', 'fan', 'wheel', 'gear', 'propeller', 'turbine', 'armature'],
+            'stator' => ['stator', 'coil', 'housing', 'body', 'case', 'frame', 'shell'],
+            'arm' => ['arm', 'boom', 'forearm', 'link', 'shoulder', 'elbow', 'robot'],
+            'grip' => ['grip', 'claw', 'effector', 'jaw', 'hand'],
+            'obj' => ['obj', 'objective', 'lens', 'glass', 'optic', 'mirror'],
+            'eye' => ['eye', 'ocular', 'eyepiece', 'tube', 'barrel'],
+        ];
+
+        $hotspots = &$lessonData['scene_spec']['hotspots'];
+        if (!is_array($hotspots)) {
+            $hotspots = [];
+        }
+
+        $usedMeshes = [];
+        foreach ($hotspots as &$hs) {
+            $nid = strtolower((string) ($hs['node_id'] ?? ''));
+            if (in_array($nid, ['virtual_led', 'target_obstacle'], true)) {
+                continue; // bound to live auxiliary simulation props
+            }
+            $labelLower = strtolower(($hs['id'] ?? '') . ' ' . ($hs['label'] ?? '') . ' ' . $nid);
+            $matchedMesh = null;
+
+            foreach ($meshList as $m) {
+                $mName = (string) ($m['name'] ?? '');
+                $mLower = strtolower($mName);
+                if ($mName === '' || isset($usedMeshes[$mName])) {
+                    continue;
+                }
+                foreach ($keywordRules as $kGroup => $words) {
+                    if (strpos($labelLower, $kGroup) !== false || strpos($nid, $kGroup) !== false) {
+                        foreach ($words as $w) {
+                            if (strpos($mLower, $w) !== false) {
+                                $matchedMesh = $m;
+                                break 3;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if ($matchedMesh !== null) {
+                $hs['target_mesh_name'] = $matchedMesh['name'];
+                $usedMeshes[$matchedMesh['name']] = true;
+                if (is_array($matchedMesh['center'] ?? null) && count($matchedMesh['center']) === 3) {
+                    $hs['position'] = $matchedMesh['center'];
+                }
+            }
+        }
+        unset($hs);
+
+        // For general uploaded objects without rich predefined hotspots, surface meaningful uploaded sub-meshes cleanly
+        $simMode = $lessonData['scene_spec']['simulation']['mode'] ?? 'process_flow';
+        if (in_array($simMode, ['process_flow', 'rotary_mechanical', 'optical_rays', 'circuit_flow'], true) && count($meshList) >= 2) {
+            $namedMeaningful = array_values(array_filter($meshList, function ($m) {
+                $nm = trim((string) ($m['name'] ?? ''));
+                return $nm !== '' && !preg_match('/^(mesh|object|node|scene|root|cube|box|plane|sphere|cylinder)[_\s-]?\d*$/i', $nm);
+            }));
+            if (count($namedMeaningful) >= 2) {
+                $meshHotspots = [];
+                foreach (array_slice($namedMeaningful, 0, 6) as $idx => $m) {
+                    $human = ucwords(trim(preg_replace('/[_-]+/', ' ', (string) $m['name'])));
+                    $meshHotspots[] = [
+                        'id' => 'hs_mesh_' . ($idx + 1),
+                        'node_id' => 'uploaded_mesh_' . ($idx + 1),
+                        'target_mesh_name' => (string) $m['name'],
+                        'label' => $human,
+                        'role' => 'Uploaded Model Component',
+                        'purpose' => "Component part \"{$human}\" detected directly inside the uploaded 3D geometry.",
+                        'position' => (is_array($m['center'] ?? null) && count($m['center']) === 3) ? $m['center'] : [0, 0.8, 0],
+                    ];
+                }
+                $hotspots = $meshHotspots;
+            }
+        }
+    }
+
     private static function fetchWikipediaSummary(string $term): string
     {
         try {

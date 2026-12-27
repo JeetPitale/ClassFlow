@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import LessonViewer from '@/components/learning3d/LessonViewer';
+import LocalModelPreview from '@/components/learning3d/LocalModelPreview';
 import { learning3dAPI } from '@/services/api';
 import { analyzePhotoFile } from '@/utils/learning3dImageAnalyzer';
+import { validateAndInspectModelFile } from '@/utils/learning3dModelInspector';
 import { PageHeader } from '@/components/ui/page-header';
 import { StatCard } from '@/components/ui/stat-card';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -105,7 +107,7 @@ export default function Teacher3DLearning() {
   const [sfManualToken, setSfManualToken] = useState('');
   const [connectingSf, setConnectingSf] = useState(false);
 
-  // Upload & Auto-Generate Modal (Requires BOTH object_name + photo)
+  // Upload & Auto-Generate Modal (Photo -> Generate)
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadObjectName, setUploadObjectName] = useState('');
   const [uploadManufacturer, setUploadManufacturer] = useState('');
@@ -118,6 +120,40 @@ export default function Teacher3DLearning() {
   const [generating, setGenerating] = useState(false);
   const [genStepIdx, setGenStepIdx] = useState(0);
   const [genError, setGenError] = useState('');
+
+  // First-Class Existing Model Upload Modal (Existing Model -> Upload)
+  const [modelCreateOpen, setModelCreateOpen] = useState(false);
+  const [modelObjName, setModelObjName] = useState('');
+  const [modelVariant, setModelVariant] = useState('');
+  const [modelManufacturer, setModelManufacturer] = useState('');
+  const [modelNumberField, setModelNumberField] = useState('');
+  const [modelCategory, setModelCategory] = useState('auto');
+  const [modelForwardAxis, setModelForwardAxis] = useState('auto');
+  const [modelSemester, setModelSemester] = useState('1');
+  const [modelHint, setModelHint] = useState('');
+  const [modelFile, setModelFile] = useState(null);
+  const [modelInspecting, setModelInspecting] = useState(false);
+  const [modelPreviewState, setModelPreviewState] = useState(null); // { gltf, inspection, cleanup }
+  const [modelRefPhotos, setModelRefPhotos] = useState([]);
+  const [modelRefPreviews, setModelRefPreviews] = useState([]);
+  const [modelUploadError, setModelUploadError] = useState('');
+  const [creatingFromModel, setCreatingFromModel] = useState(false);
+
+  // First-Class Sketchfab Import Modal (Sketchfab -> Import)
+  const [sfCreateOpen, setSfCreateOpen] = useState(false);
+  const [sfCreateObjName, setSfCreateObjName] = useState('');
+  const [sfCreateVariant, setSfCreateVariant] = useState('');
+  const [sfCreateQuery, setSfCreateQuery] = useState('');
+  const [sfCreateCategory, setSfCreateCategory] = useState('auto');
+  const [sfCreateAxis, setSfCreateAxis] = useState('auto');
+  const [sfCreateSemester, setSfCreateSemester] = useState('1');
+  const [sfCreateHint, setSfCreateHint] = useState('');
+  const [sfCreateCandidates, setSfCreateCandidates] = useState([]);
+  const [sfCreateSearching, setSfCreateSearching] = useState(false);
+  const [sfCreateSelectedUid, setSfCreateSelectedUid] = useState('');
+  const [sfCreatePreviewUid, setSfCreatePreviewUid] = useState('');
+  const [sfCreateError, setSfCreateError] = useState('');
+  const [creatingFromSf, setCreatingFromSf] = useState(false);
 
   // Selected Draft / Lesson Studio
   const [activeLesson, setActiveLesson] = useState(null);
@@ -218,12 +254,24 @@ export default function Teacher3DLearning() {
     return () => window.removeEventListener('message', onMessage);
   }, [fetchSketchfabStatus]);
 
-  // Cleanup thumbnail object URLs
+  // Cleanup thumbnail object URLs & local model preview URLs
   useEffect(() => {
     return () => {
       filePreviews.forEach((p) => URL.revokeObjectURL(p.url));
     };
   }, [filePreviews]);
+
+  useEffect(() => {
+    return () => {
+      modelRefPreviews.forEach((p) => URL.revokeObjectURL(p.url));
+    };
+  }, [modelRefPreviews]);
+
+  useEffect(() => {
+    return () => {
+      modelPreviewState?.cleanup?.();
+    };
+  }, [modelPreviewState]);
 
   // Load primary reference photo cleanly inside Studio for side-by-side candidate review
   useEffect(() => {
@@ -272,6 +320,7 @@ export default function Teacher3DLearning() {
       manufacturer: lessonData.manufacturer || '',
       model_number: lessonData.model_number || '',
       board_version: lessonData.board_version || '',
+      forward_axis: lessonData.scene_spec?.metadata?.forward_axis || 'auto',
       summary_explanation: lessonData.summary_explanation || '',
       working_principle: lessonData.working_principle || '',
       approximation_note: lessonData.approximation_note || '',
@@ -419,6 +468,9 @@ export default function Teacher3DLearning() {
         board_version: confirmBoardVersion.trim(),
         teacher_hint: activeLesson.teacher_hint || '',
         override_conflict: overrideConflict,
+        keep_active_model:
+          activeLesson.reconstruction_mode === 'uploaded_existing_model' ||
+          activeLesson.reconstruction_mode === 'sketchfab_imported_gltf',
       });
       const updated = res.data?.data;
       if (updated) {
@@ -560,6 +612,7 @@ export default function Teacher3DLearning() {
         manufacturer: editForm.manufacturer?.trim() || '',
         model_number: editForm.model_number?.trim() || '',
         board_version: editForm.board_version?.trim() || '',
+        forward_axis: editForm.forward_axis || 'auto',
         summary_explanation: editForm.summary_explanation,
         working_principle: editForm.working_principle,
         approximation_note: editForm.approximation_note,
@@ -584,21 +637,217 @@ export default function Teacher3DLearning() {
     }
   };
 
+  const handleModelFileSelect = async (e) => {
+    const picked = e.target.files?.[0];
+    setModelUploadError('');
+    modelPreviewState?.cleanup?.();
+    setModelPreviewState(null);
+    setModelFile(null);
+    if (!picked) return;
+
+    setModelInspecting(true);
+    const res = await validateAndInspectModelFile(picked);
+    setModelInspecting(false);
+
+    if (!res.ok) {
+      setModelUploadError(res.error);
+      e.target.value = '';
+      return;
+    }
+
+    setModelFile(picked);
+    setModelPreviewState({ gltf: res.gltf, inspection: res.inspection, cleanup: res.cleanup });
+    if (!modelObjName.trim()) {
+      const cleanTitle = picked.name
+        .replace(/\.(glb|gltf|zip)$/i, '')
+        .replace(/[_-]+/g, ' ')
+        .trim();
+      if (cleanTitle.length >= 2) {
+        setModelObjName(cleanTitle);
+      }
+    }
+  };
+
+  const handleModelRefPhotoPick = (e) => {
+    const picked = Array.from(e.target.files || []).slice(0, 3);
+    setModelUploadError('');
+    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+    for (const f of picked) {
+      if (!allowed.includes(f.type) && !/\.(jpe?g|png|webp)$/i.test(f.name)) {
+        setModelUploadError('Reference photos must be JPG, PNG, or WebP.');
+        return;
+      }
+      if (f.size > 8 * 1024 * 1024) {
+        setModelUploadError(`"${f.name}" exceeds the 8 MB limit.`);
+        return;
+      }
+    }
+    modelRefPreviews.forEach((p) => URL.revokeObjectURL(p.url));
+    setModelRefPhotos(picked);
+    setModelRefPreviews(picked.map((f) => ({ name: f.name, url: URL.createObjectURL(f) })));
+  };
+
+  const handleCreateFromExistingModel = async (e) => {
+    e.preventDefault();
+    const trimmedName = modelObjName.trim();
+    if (trimmedName.length < 2) {
+      setModelUploadError('Please enter the object name for this 3D model.');
+      return;
+    }
+    if (!modelFile || !modelPreviewState?.inspection) {
+      setModelUploadError('Please select and validate a .glb, .gltf, or glTF .zip archive first.');
+      return;
+    }
+
+    setCreatingFromModel(true);
+    setModelUploadError('');
+    try {
+      const fd = new FormData();
+      fd.append('model', modelFile);
+      fd.append('object_name', trimmedName);
+      if (modelVariant.trim()) fd.append('board_version', modelVariant.trim());
+      if (modelManufacturer.trim()) fd.append('manufacturer', modelManufacturer.trim());
+      if (modelNumberField.trim()) fd.append('model_number', modelNumberField.trim());
+      if (modelCategory !== 'auto') fd.append('object_category', modelCategory);
+      fd.append('forward_axis', modelForwardAxis);
+      fd.append('semester', modelSemester);
+      if (modelHint.trim()) fd.append('hint', modelHint.trim());
+      fd.append('model_inspection_json', JSON.stringify(modelPreviewState.inspection));
+      modelRefPhotos.forEach((f) => fd.append('photos[]', f));
+
+      const res = await learning3dAPI.createFromUploadedModel(fd);
+      const created = res.data?.data;
+      if (!created) throw new Error('Failed to create 3D lesson from uploaded model.');
+
+      toast.success('Existing 3D model uploaded cleanly with generated learning content & animation!');
+      setModelCreateOpen(false);
+      modelPreviewState?.cleanup?.();
+      setModelPreviewState(null);
+      setModelFile(null);
+      setModelObjName('');
+      setModelVariant('');
+      setModelManufacturer('');
+      setModelNumberField('');
+      setModelCategory('auto');
+      setModelForwardAxis('auto');
+      setModelHint('');
+      setModelRefPhotos([]);
+      setModelRefPreviews([]);
+
+      await fetchLessons();
+      hydrateStudioFromLesson(created);
+      setStudioTab('preview');
+    } catch (error) {
+      const msg = error?.response?.data?.message || error?.message || 'Uploaded model validation failed.';
+      setModelUploadError(msg);
+      toast.error(msg);
+    } finally {
+      setCreatingFromModel(false);
+    }
+  };
+
+  const handlePublicSketchfabSearch = async (e) => {
+    e?.preventDefault();
+    const q = (sfCreateQuery || sfCreateObjName).trim();
+    if (q.length < 2) {
+      setSfCreateError('Enter an object name or search keywords (min 2 characters).');
+      return;
+    }
+    setSfCreateSearching(true);
+    setSfCreateError('');
+    try {
+      const res = await learning3dAPI.searchSketchfabPublic({
+        query: q,
+        variant_key: sfCreateVariant.trim(),
+      });
+      const list = res.data?.data?.candidates || [];
+      setSfCreateCandidates(list);
+      if (list.length > 0 && !sfCreateSelectedUid) {
+        setSfCreateSelectedUid(list[0].uid);
+      }
+      if (list.length === 0) {
+        setSfCreateError('No license-compatible downloadable Sketchfab models matched cleanly.');
+      }
+    } catch (error) {
+      setSfCreateError(error?.response?.data?.message || 'Sketchfab search failed.');
+    } finally {
+      setSfCreateSearching(false);
+    }
+  };
+
+  const handleCreateFromSketchfab = async (e) => {
+    e.preventDefault();
+    const trimmedName = sfCreateObjName.trim();
+    if (trimmedName.length < 2) {
+      setSfCreateError('Please enter the object name for this lesson.');
+      return;
+    }
+    if (!sfCreateSelectedUid) {
+      setSfCreateError('Please search and select a verified Sketchfab candidate to import.');
+      return;
+    }
+    if (!sfStatus.connected) {
+      setSfConnectOpen(true);
+      toast.info('Connect your Sketchfab OAuth/API token first to download via official API.');
+      return;
+    }
+
+    setCreatingFromSf(true);
+    setSfCreateError('');
+    try {
+      const res = await learning3dAPI.createFromSketchfab({
+        uid: sfCreateSelectedUid,
+        object_name: trimmedName,
+        board_version: sfCreateVariant.trim(),
+        object_category: sfCreateCategory === 'auto' ? '' : sfCreateCategory,
+        forward_axis: sfCreateAxis,
+        semester: Number(sfCreateSemester),
+        teacher_hint: sfCreateHint.trim(),
+      });
+      const created = res.data?.data;
+      if (!created) throw new Error('Sketchfab lesson creation failed.');
+
+      toast.success('Sketchfab 3D model imported with generated working demonstration!');
+      setSfCreateOpen(false);
+      setSfCreateObjName('');
+      setSfCreateVariant('');
+      setSfCreateQuery('');
+      setSfCreateHint('');
+      setSfCreateCandidates([]);
+      setSfCreateSelectedUid('');
+
+      await fetchLessons();
+      hydrateStudioFromLesson(created);
+      setStudioTab('preview');
+    } catch (error) {
+      const msg = error?.response?.data?.message || error?.message || 'Sketchfab import failed.';
+      setSfCreateError(msg);
+      toast.error(msg);
+    } finally {
+      setCreatingFromSf(false);
+    }
+  };
+
   const handleUploadCustomGlb = async (e) => {
     const file = e.target.files?.[0];
     if (!file || !activeLesson) return;
-    if (!/\.(glb|gltf)$/i.test(file.name)) {
-      toast.error('Only .glb or .gltf 3D model files are supported.');
-      return;
-    }
+
     setUploadingGlb(true);
     try {
+      const check = await validateAndInspectModelFile(file);
+      if (!check.ok) {
+        toast.error(check.error);
+        return;
+      }
+      check.cleanup?.();
+
       const fd = new FormData();
       fd.append('model', file);
+      fd.append('model_inspection_json', JSON.stringify(check.inspection));
       const res = await learning3dAPI.uploadCustomModel(activeLesson.id, fd);
       if (res.data?.data) {
         hydrateStudioFromLesson(res.data.data);
-        toast.success('Custom 3D model (.glb/.gltf) attached to lesson.');
+        toast.success('Validated 3D model attached to lesson.');
       }
     } catch (error) {
       toast.error(error?.response?.data?.message || 'Failed to upload 3D model.');
@@ -625,6 +874,7 @@ export default function Teacher3DLearning() {
           manufacturer: editForm.manufacturer?.trim() || '',
           model_number: editForm.model_number?.trim() || '',
           board_version: editForm.board_version?.trim() || '',
+          forward_axis: editForm.forward_axis || 'auto',
           summary_explanation: editForm.summary_explanation,
           working_principle: editForm.working_principle,
           approximation_note: editForm.approximation_note,
@@ -1189,19 +1439,19 @@ export default function Teacher3DLearning() {
                   <CardHeader className="pb-3">
                     <CardTitle className="text-sm flex items-center gap-2">
                       <FileUp className="w-4 h-4 text-primary" />
-                      Custom 3D Model Upload (Direct Fallback)
+                      Replace / Upload Versioned 3D Model (.glb, .gltf, .zip)
                     </CardTitle>
                     <CardDescription className="text-xs">
-                      Attach your own verified .glb or .gltf file as a versioned asset while retaining all simulation controls and rollback history.
+                      Upload a self-contained .glb/.gltf or validated .zip glTF archive as a versioned asset while retaining all simulation controls and rollback history.
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
                     <label className="flex items-center justify-center gap-2 border border-dashed border-border rounded-lg p-4 cursor-pointer hover:bg-muted/30 transition-colors text-xs font-medium">
                       {uploadingGlb ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4 text-primary" />}
-                      <span>{uploadingGlb ? 'Uploading versioned model...' : 'Select .glb or .gltf file (max 15 MB)'}</span>
+                      <span>{uploadingGlb ? 'Validating & uploading model...' : 'Select .glb, .gltf, or .zip archive (max 16 MB)'}</span>
                       <input
                         type="file"
-                        accept=".glb,.gltf"
+                        accept=".glb,.gltf,.zip"
                         className="hidden"
                         onChange={handleUploadCustomGlb}
                         disabled={uploadingGlb}
@@ -1257,6 +1507,28 @@ export default function Teacher3DLearning() {
                       />
                     </div>
                   </div>
+                  {(activeLesson.reconstruction_mode === 'uploaded_existing_model' ||
+                    activeLesson.reconstruction_mode === 'sketchfab_imported_gltf' ||
+                    activeLesson.active_model_asset_id) && (
+                    <div className="space-y-1.5">
+                      <Label>Model Forward Axis Alignment (Simulation Ray / Animation Direction)</Label>
+                      <Select
+                        value={editForm.forward_axis || 'auto'}
+                        onValueChange={(val) => setEditForm({ ...editForm, forward_axis: val })}
+                      >
+                        <SelectTrigger className="sm:w-64">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="auto">Auto (Original Orientation)</SelectItem>
+                          <SelectItem value="+x">+X (Default Front)</SelectItem>
+                          <SelectItem value="+z">+Z (Rotate +90° to Face Sensor Track)</SelectItem>
+                          <SelectItem value="-z">-Z (Rotate -90° to Face Sensor Track)</SelectItem>
+                          <SelectItem value="-x">-X (Flip 180°)</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  )}
                   <div className="space-y-1.5">
                     <Label>Overview Explanation</Label>
                     <Textarea
@@ -1520,20 +1792,85 @@ export default function Teacher3DLearning() {
     <div className="space-y-6 animate-fade-in">
       <PageHeader
         title="3D Learning Lab"
-        description="Convert verified educational object names + photographs into accurate interactive 3D models and simulations."
+        description="Build interactive 3D lessons from photographs, verified Sketchfab models, or your own uploaded GLB/glTF geometry."
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" onClick={() => setSfConnectOpen(true)} className="gap-2">
               <KeyRound className="w-4 h-4" />
               {sfStatus.connected ? `Sketchfab: @${sfStatus.account_username || 'Connected'}` : 'Connect Sketchfab'}
             </Button>
+            <Button variant="outline" onClick={() => setSfCreateOpen(true)} className="gap-2">
+              <Search className="w-4 h-4" />
+              Sketchfab → Import
+            </Button>
+            <Button variant="outline" onClick={() => setModelCreateOpen(true)} className="gap-2">
+              <FileUp className="w-4 h-4" />
+              Existing Model → Upload
+            </Button>
             <Button onClick={() => setUploadOpen(true)} className="gap-2">
-              <Plus className="w-4 h-4" />
-              Upload Photo → Generate 3D Lesson
+              <Sparkles className="w-4 h-4" />
+              Photo → Generate
             </Button>
           </div>
         }
       />
+
+      {/* Three Equal First-Class Creation Pathways */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <Card className="border-border hover:border-primary/50 transition-colors">
+          <CardContent className="p-4 flex flex-col justify-between h-full gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Sparkles className="w-4 h-4 text-primary" />
+                Photo → Generate
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Upload reference photo(s) + object name to identify variants, resolve candidates, and synthesize 3D scenes &amp; simulations.
+              </p>
+            </div>
+            <Button size="sm" onClick={() => setUploadOpen(true)} className="w-full gap-1.5">
+              <Plus className="w-3.5 h-3.5" />
+              Generate from Photo
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border hover:border-primary/50 transition-colors">
+          <CardContent className="p-4 flex flex-col justify-between h-full gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Search className="w-4 h-4 text-primary" />
+                Sketchfab → Import
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Search downloadable, adaptable Sketchfab CC models, preview live in 3D, import via OAuth API, and generate lessons with attribution.
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setSfCreateOpen(true)} className="w-full gap-1.5">
+              <Search className="w-3.5 h-3.5" />
+              Import from Sketchfab
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="border-border hover:border-primary/50 transition-colors">
+          <CardContent className="p-4 flex flex-col justify-between h-full gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <FileUp className="w-4 h-4 text-primary" />
+                Existing Model → Upload
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Upload your own .glb, .gltf, or validated .zip archive, preview in 3D right away, and bind educational demonstrations directly.
+              </p>
+            </div>
+            <Button size="sm" variant="outline" onClick={() => setModelCreateOpen(true)} className="w-full gap-1.5">
+              <Upload className="w-3.5 h-3.5" />
+              Upload Existing 3D Model
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Provider Disclosure Bar */}
       {capabilities && (
@@ -1831,6 +2168,435 @@ export default function Teacher3DLearning() {
               >
                 {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
                 {generating ? 'Verifying & Generating 3D...' : 'Generate 3D Lesson'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* First-Class Workflow 2: Existing Model -> Upload (.glb / .gltf / validated .zip archive) */}
+      <Dialog
+        open={modelCreateOpen}
+        onOpenChange={(o) => {
+          if (!creatingFromModel) {
+            setModelCreateOpen(o);
+            if (!o) {
+              setModelUploadError('');
+            }
+          }
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileUp className="w-5 h-5 text-primary" />
+              Existing Model → Upload &amp; Bind Demonstration
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Upload your own .glb, self-contained .gltf, or validated .zip (glTF + .bin + textures). Geometry is preserved directly without substitution and paired with generated explanations, hotspots, and working animations.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleCreateFromExistingModel} className="space-y-4">
+            {modelUploadError && (
+              <Alert variant="destructive">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>Validation Error</AlertTitle>
+                <AlertDescription className="text-xs">{modelUploadError}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="space-y-2">
+              <Label>3D Model File * (.glb, .gltf, or glTF .zip archive, max 16 MB)</Label>
+              <label className="flex flex-col items-center justify-center border-2 border-dashed border-border rounded-xl p-5 cursor-pointer hover:bg-muted/30 transition-colors text-center">
+                {modelInspecting ? (
+                  <Loader2 className="w-7 h-7 animate-spin text-primary mb-2" />
+                ) : (
+                  <Upload className="w-7 h-7 text-primary mb-2" />
+                )}
+                <p className="text-sm font-medium">
+                  {modelInspecting
+                    ? 'Validating geometry, textures & archive security...'
+                    : modelFile
+                      ? `${modelFile.name} (${(modelFile.size / (1024 * 1024) >= 0.1 ? (modelFile.size / (1024 * 1024)).toFixed(2) + ' MB' : Math.round(modelFile.size / 1024) + ' KB')})`
+                      : 'Click to choose .glb, .gltf, or .zip model package'}
+                </p>
+                <p className="text-[11px] text-muted-foreground mt-1">
+                  Rejects unsafe external URLs, path traversal, symlinks, missing buffers/textures, and empty meshes.
+                </p>
+                <input
+                  type="file"
+                  accept=".glb,.gltf,.zip"
+                  className="hidden"
+                  onChange={handleModelFileSelect}
+                  disabled={creatingFromModel || modelInspecting}
+                />
+              </label>
+
+              {modelPreviewState?.gltf && (
+                <LocalModelPreview
+                  gltfScene={modelPreviewState.gltf.scene}
+                  forwardAxis={modelForwardAxis}
+                  inspection={modelPreviewState.inspection}
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="l3d-model-objname">Object / Component Name *</Label>
+                <Input
+                  id="l3d-model-objname"
+                  value={modelObjName}
+                  onChange={(e) => setModelObjName(e.target.value)}
+                  placeholder="e.g. IR Obstacle Sensor, DC Motor, Pelton Turbine"
+                  disabled={creatingFromModel}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="l3d-model-variant">Variant / Version (optional)</Label>
+                <Input
+                  id="l3d-model-variant"
+                  value={modelVariant}
+                  onChange={(e) => setModelVariant(e.target.value)}
+                  placeholder="e.g. FC-51, R3 SMD, Cutaway"
+                  disabled={creatingFromModel}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Label className="text-xs">Manufacturer (opt.)</Label>
+                <Input
+                  value={modelManufacturer}
+                  onChange={(e) => setModelManufacturer(e.target.value)}
+                  placeholder="e.g. Arduino, Bosch"
+                  disabled={creatingFromModel}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Model / IC # (opt.)</Label>
+                <Input
+                  value={modelNumberField}
+                  onChange={(e) => setModelNumberField(e.target.value)}
+                  placeholder="e.g. HC-SR04, LM393"
+                  disabled={creatingFromModel}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Forward Axis Alignment</Label>
+                <Select value={modelForwardAxis} onValueChange={setModelForwardAxis} disabled={creatingFromModel}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto (Keep Original)</SelectItem>
+                    <SelectItem value="+x">+X</SelectItem>
+                    <SelectItem value="+z">+Z (Rotate +90°)</SelectItem>
+                    <SelectItem value="-z">-Z (Rotate -90°)</SelectItem>
+                    <SelectItem value="-x">-X (Flip 180°)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Label className="text-xs">Domain / Simulation Family</Label>
+                <Select value={modelCategory} onValueChange={setModelCategory} disabled={creatingFromModel}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto-detect from Object Name</SelectItem>
+                    {CATEGORIES.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>
+                        {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Default Target Semester</Label>
+                <Select value={modelSemester} onValueChange={setModelSemester} disabled={creatingFromModel}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="0">All Semesters</SelectItem>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                      <SelectItem key={s} value={String(s)}>
+                        Semester {s}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Teaching Focus / Context (opt.)</Label>
+                <Input
+                  value={modelHint}
+                  onChange={(e) => setModelHint(e.target.value)}
+                  placeholder="Optional topic focus..."
+                  disabled={creatingFromModel}
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label className="text-xs">Optional Reference Photo(s) (JPG, PNG, WebP — private to lesson)</Label>
+              <label className="flex items-center justify-center gap-2 border border-dashed border-border rounded-lg p-3 cursor-pointer hover:bg-muted/30 text-xs">
+                <Upload className="w-4 h-4 text-primary" />
+                <span>
+                  {modelRefPhotos.length > 0
+                    ? `${modelRefPhotos.length} reference photo(s) attached`
+                    : 'Optionally attach reference photo(s) alongside your 3D model'}
+                </span>
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  multiple
+                  className="hidden"
+                  onChange={handleModelRefPhotoPick}
+                  disabled={creatingFromModel}
+                />
+              </label>
+              {modelRefPreviews.length > 0 && (
+                <div className="grid grid-cols-3 gap-2 pt-1">
+                  {modelRefPreviews.map((p, idx) => (
+                    <div key={idx} className="rounded border border-border overflow-hidden bg-muted/20">
+                      <img src={p.url} alt={p.name} className="w-full h-16 object-cover" />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setModelCreateOpen(false)} disabled={creatingFromModel}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={creatingFromModel || modelInspecting || !modelFile || !modelPreviewState?.inspection || modelObjName.trim().length < 2}
+                className="gap-2"
+              >
+                {creatingFromModel ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                {creatingFromModel ? 'Binding Demonstration & Saving Draft...' : 'Save Model & Generate Demonstration'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* First-Class Workflow 3: Sketchfab -> Import into New Draft Lesson */}
+      <Dialog
+        open={sfCreateOpen}
+        onOpenChange={(o) => {
+          if (!creatingFromSf) {
+            setSfCreateOpen(o);
+            if (!o) setSfCreateError('');
+          }
+        }}
+      >
+        <DialogContent className="max-w-3xl max-h-[92vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Search className="w-5 h-5 text-primary" />
+              Sketchfab → Import Verified 3D Lesson
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Search free downloadable Sketchfab assets (CC Attribution / CC0 / ShareAlike), preview in 3D, authorize via Sketchfab OAuth API, and generate educational lessons directly.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form onSubmit={handleCreateFromSketchfab} className="space-y-4">
+            {sfCreateError && (
+              <Alert variant="destructive">
+                <AlertTriangle className="h-4 w-4" />
+                <AlertTitle>Sketchfab Import Notice</AlertTitle>
+                <AlertDescription className="text-xs">{sfCreateError}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Object / Component Name *</Label>
+                <Input
+                  value={sfCreateObjName}
+                  onChange={(e) => setSfCreateObjName(e.target.value)}
+                  placeholder="e.g. IR Obstacle Sensor FC-51, Arduino Uno SMD"
+                  disabled={creatingFromSf}
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Variant / Details (optional)</Label>
+                <Input
+                  value={sfCreateVariant}
+                  onChange={(e) => setSfCreateVariant(e.target.value)}
+                  placeholder="e.g. R3 SMD, MH-B"
+                  disabled={creatingFromSf}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Input
+                value={sfCreateQuery}
+                onChange={(e) => setSfCreateQuery(e.target.value)}
+                placeholder="Search Sketchfab keywords (or leave blank to search by Object Name)..."
+                className="flex-1"
+                disabled={creatingFromSf}
+              />
+              <Button type="button" onClick={handlePublicSketchfabSearch} disabled={sfCreateSearching || creatingFromSf} className="gap-1.5">
+                {sfCreateSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                Search Sketchfab
+              </Button>
+            </div>
+
+            {sfCreateCandidates.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
+                {sfCreateCandidates.map((cand) => {
+                  const selected = sfCreateSelectedUid === cand.uid;
+                  const showingEmbed = sfCreatePreviewUid === cand.uid;
+                  return (
+                    <Card
+                      key={cand.uid}
+                      className={`overflow-hidden cursor-pointer transition-all ${
+                        selected ? 'border-primary ring-2 ring-primary/30' : 'border-border'
+                      }`}
+                      onClick={() => setSfCreateSelectedUid(cand.uid)}
+                    >
+                      <div className="bg-muted/30 border-b border-border">
+                        {showingEmbed && cand.embed_url ? (
+                          <iframe
+                            title={cand.title}
+                            src={cand.embed_url}
+                            allow="autoplay; fullscreen; xr-spatial-tracking"
+                            className="w-full aspect-video"
+                          />
+                        ) : cand.thumbnail_url ? (
+                          <img src={cand.thumbnail_url} alt={cand.title} className="w-full aspect-video object-cover" />
+                        ) : null}
+                      </div>
+                      <div className="p-2.5 space-y-1.5 text-xs">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold line-clamp-1">{cand.title}</span>
+                          <Badge variant="outline" className="text-[10px] shrink-0">
+                            {Math.round(Number(cand.match_score || 0) <= 1 ? Number(cand.match_score || 0) * 100 : Number(cand.match_score || 0))}%
+                          </Badge>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                          <span className="truncate">by {cand.author_name}</span>
+                          <Badge variant="secondary" className="text-[10px]">{cand.license_label}</Badge>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-7 text-[11px] px-2"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setSfCreatePreviewUid(showingEmbed ? '' : cand.uid);
+                            }}
+                          >
+                            {showingEmbed ? 'Thumbnail' : 'Preview 3D'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant={selected ? 'default' : 'outline'}
+                            className="h-7 text-[11px] px-2.5"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              setSfCreateSelectedUid(cand.uid);
+                            }}
+                          >
+                            {selected ? 'Selected' : 'Select'}
+                          </Button>
+                        </div>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="space-y-1">
+                <Label className="text-xs">Forward Axis</Label>
+                <Select value={sfCreateAxis} onValueChange={setSfCreateAxis} disabled={creatingFromSf}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto</SelectItem>
+                    <SelectItem value="+x">+X</SelectItem>
+                    <SelectItem value="+z">+Z (+90°)</SelectItem>
+                    <SelectItem value="-z">-Z (-90°)</SelectItem>
+                    <SelectItem value="-x">-X (180°)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Domain / Simulation</Label>
+                <Select value={sfCreateCategory} onValueChange={setSfCreateCategory} disabled={creatingFromSf}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">Auto-detect from Name</SelectItem>
+                    {CATEGORIES.map((c) => (
+                      <SelectItem key={c.value} value={c.value}>{c.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Target Semester</Label>
+                <Select value={sfCreateSemester} onValueChange={setSfCreateSemester} disabled={creatingFromSf}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="0">All Semesters</SelectItem>
+                    {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                      <SelectItem key={s} value={String(s)}>Semester {s}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            {!sfStatus.connected && (
+              <Alert className="border-amber-500/40 bg-amber-500/5">
+                <KeyRound className="h-4 w-4 text-amber-600" />
+                <AlertTitle className="text-xs font-semibold">Sketchfab Authorization Required to Download</AlertTitle>
+                <AlertDescription className="text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span>Searching &amp; 3D previews are open. Connect your Sketchfab account to download archives.</span>
+                  <Button type="button" size="sm" variant="outline" className="h-7 text-xs" onClick={() => setSfConnectOpen(true)}>
+                    Connect Sketchfab
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setSfCreateOpen(false)} disabled={creatingFromSf}>
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={creatingFromSf || !sfCreateSelectedUid || sfCreateObjName.trim().length < 2}
+                className="gap-2"
+              >
+                {creatingFromSf ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                {creatingFromSf ? 'Importing & Building Lesson...' : 'Import Selected Asset & Create Lesson'}
               </Button>
             </DialogFooter>
           </form>

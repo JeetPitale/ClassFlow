@@ -7,6 +7,7 @@ require_once __DIR__ . '/../models/Learning3d.php';
 require_once __DIR__ . '/../models/Student.php';
 require_once __DIR__ . '/../utils/Learning3dGenerator.php';
 require_once __DIR__ . '/../utils/Learning3dSketchfabService.php';
+require_once __DIR__ . '/../utils/Learning3dModelValidator.php';
 require_once __DIR__ . '/../utils/Response.php';
 require_once __DIR__ . '/../utils/JWTHandler.php';
 
@@ -188,15 +189,8 @@ class Learning3dController
 
     // ---- Upload Photo(s) + Object Name/Variant -> Pipeline ----
 
-    public static function generate(): void
+    private static function collectValidatedPhotosFromRequest(bool $required = true): array
     {
-        $decoded = self::requireTeacherOrAdmin();
-
-        $objectName = trim((string) ($_POST['object_name'] ?? ''));
-        if ($objectName === '' || strlen($objectName) < 2) {
-            Response::validationError(['object_name' => 'Please enter the exact object or component name along with its reference photo.']);
-        }
-
         $files = [];
         if (isset($_FILES['photos'])) {
             $names = $_FILES['photos']['name'];
@@ -226,7 +220,10 @@ class Learning3dController
         }
 
         if (empty($files)) {
-            Response::validationError(['photos' => 'Please upload at least one JPG, PNG, or WebP reference photograph.']);
+            if ($required) {
+                Response::validationError(['photos' => 'Please upload at least one JPG, PNG, or WebP reference photograph.']);
+            }
+            return [];
         }
         if (count($files) > 5) {
             Response::validationError(['photos' => 'You may upload at most 5 views per object.']);
@@ -236,7 +233,7 @@ class Learning3dController
         foreach ($files as $f) {
             $bytes = @file_get_contents($f['tmp_name']);
             if ($bytes === false) {
-                Response::error('Failed to read uploaded file.');
+                Response::error('Failed to read uploaded image file.');
             }
             $check = Learning3dGenerator::validateImageBytes($bytes);
             if (!$check['ok']) {
@@ -253,6 +250,19 @@ class Learning3dController
                 'view_label' => $f['view_label'],
             ];
         }
+        return $validatedPhotos;
+    }
+
+    public static function generate(): void
+    {
+        $decoded = self::requireTeacherOrAdmin();
+
+        $objectName = trim((string) ($_POST['object_name'] ?? ''));
+        if ($objectName === '' || strlen($objectName) < 2) {
+            Response::validationError(['object_name' => 'Please enter the exact object or component name along with its reference photo.']);
+        }
+
+        $validatedPhotos = self::collectValidatedPhotosFromRequest(true);
 
         $manufacturer = trim((string) ($_POST['manufacturer'] ?? ''));
         $modelNumber = trim((string) ($_POST['model_number'] ?? ''));
@@ -330,6 +340,258 @@ class Learning3dController
         }
     }
 
+    /**
+     * First-Class Flow: Existing Model -> Upload (.glb / .gltf / glTF .zip archive)
+     * Uses uploaded geometry directly without substitution; generates educational metadata,
+     * component hotspots, and working demonstration bound to actual uploaded geometry.
+     */
+    public static function createFromUploadedModel(): void
+    {
+        $decoded = self::requireTeacherOrAdmin();
+
+        $objectName = trim((string) ($_POST['object_name'] ?? ''));
+        if ($objectName === '' || strlen($objectName) < 2) {
+            Response::validationError(['object_name' => 'Please enter the exact object name for the uploaded 3D model.']);
+        }
+
+        if (!isset($_FILES['model'])) {
+            Response::validationError(['model' => 'Please select a .glb, .gltf, or validated .zip archive to upload.']);
+        }
+
+        $validatedModel = Learning3dModelValidator::validateUpload($_FILES['model']);
+        if (!$validatedModel['ok']) {
+            Response::validationError(['model' => $validatedModel['error']]);
+        }
+
+        $validatedPhotos = self::collectValidatedPhotosFromRequest(false);
+
+        $manufacturer = trim((string) ($_POST['manufacturer'] ?? ''));
+        $modelNumber = trim((string) ($_POST['model_number'] ?? ''));
+        $boardVersion = trim((string) ($_POST['board_version'] ?? $_POST['variant'] ?? ''));
+        $category = trim((string) ($_POST['object_category'] ?? ''));
+        $teacherHint = trim((string) ($_POST['hint'] ?? $_POST['teacher_hint'] ?? ''));
+        $forwardAxis = trim((string) ($_POST['forward_axis'] ?? 'auto'));
+        $semesterRaw = $_POST['semester'] ?? null;
+        $semester = ($semesterRaw !== null && $semesterRaw !== '') ? (int) $semesterRaw : 1;
+
+        $inspection = [];
+        if (!empty($_POST['model_inspection_json'])) {
+            $parsedInsp = json_decode((string) $_POST['model_inspection_json'], true);
+            if (is_array($parsedInsp)) {
+                $inspection = $parsedInsp;
+            }
+        }
+
+        $model = new Learning3d();
+        $sfTokenRow = $model->getSketchfabToken((int) $decoded['user_id']) ?: null;
+
+        $shellId = $model->createLesson([
+            'title' => $objectName,
+            'subject' => 'STEM',
+            'object_name' => $objectName,
+            'object_category' => $category ?: 'general',
+            'status' => 'draft',
+            'semester' => $semester,
+            'assignment_mode' => 'semester',
+            'created_by_teacher_id' => (int) $decoded['user_id'],
+            'recognition_confidence' => 1.0,
+            'recognition_provider' => 'teacher_uploaded_model',
+            'recognition_status' => 'confirmed',
+            'reconstruction_mode' => 'uploaded_existing_model',
+            'teacher_hint' => $teacherHint,
+            'manufacturer' => $manufacturer,
+            'model_number' => $modelNumber,
+            'board_version' => $boardVersion,
+            'scene_spec' => [],
+            'generation_status' => 'processing',
+        ]);
+
+        $primaryPhotoAssetId = null;
+        foreach ($validatedPhotos as $idx => $p) {
+            $aid = $model->addAsset($shellId, array_merge($p, [
+                'asset_kind' => 'source_photo',
+                'source_provider' => 'teacher_upload',
+            ]));
+            if ($idx === 0) {
+                $primaryPhotoAssetId = $aid;
+            }
+        }
+
+        try {
+            $generated = Learning3dGenerator::runForExistingModel($objectName, [
+                'manufacturer' => $manufacturer,
+                'model_number' => $modelNumber,
+                'board_version' => $boardVersion,
+                'confirmed_category' => $category,
+                'teacher_hint' => $teacherHint,
+                'reconstruction_mode' => 'uploaded_existing_model',
+                'forward_axis' => $forwardAxis,
+                'model_inspection' => $inspection,
+                'node_names' => $validatedModel['node_names'] ?? [],
+                'mesh_count' => $validatedModel['mesh_count'] ?? 0,
+                'texture_count' => $validatedModel['texture_count'] ?? 0,
+                'model_filename' => $validatedModel['original_name'],
+                'photo_count' => count($validatedPhotos),
+                'primary_photo_asset_id' => $primaryPhotoAssetId,
+            ]);
+
+            $model->updateLesson($shellId, array_merge($generated, [
+                'semester' => $semester,
+                'assignment_mode' => 'semester',
+                'teacher_hint' => $teacherHint,
+            ]));
+
+            $model->attachVersionedModelAsset(
+                $shellId,
+                [
+                    'asset_kind' => $validatedModel['asset_kind'],
+                    'view_label' => 'uploaded_model',
+                    'original_name' => $validatedModel['original_name'],
+                    'mime_type' => $validatedModel['mime_type'],
+                    'file_size' => $validatedModel['file_size'],
+                    'raw_bytes' => $validatedModel['raw_bytes'],
+                    'width' => null,
+                    'height' => null,
+                    'source_provider' => 'custom_upload',
+                ],
+                $generated['scene_spec'],
+                $generated['attribution'],
+                'uploaded_existing_model',
+                "Created from teacher-uploaded 3D model {$validatedModel['original_name']}"
+            );
+
+            $lesson = $model->findLessonById($shellId);
+            Response::success(self::formatLessonForResponse($model, $lesson, false, $sfTokenRow), 'Uploaded 3D model lesson generated cleanly', 201);
+        } catch (\Throwable $e) {
+            $model->deleteLesson($shellId);
+            error_log('3D Learning uploaded-model lesson error: ' . $e->getMessage());
+            Response::error('Failed to process uploaded 3D model: ' . $e->getMessage(), 500);
+        }
+    }
+
+    /**
+     * First-Class Flow: Sketchfab -> Search (without needing an existing lesson draft first)
+     */
+    public static function searchSketchfabPublic(): void
+    {
+        self::requireTeacherOrAdmin();
+        $data = json_decode(file_get_contents("php://input"), true) ?: [];
+        $query = trim((string) ($data['query'] ?? ''));
+        if ($query === '' || strlen($query) < 2) {
+            Response::validationError(['query' => 'Enter a search query (minimum 2 characters).']);
+        }
+        $res = Learning3dSketchfabService::searchCandidates($query, [
+            'variant_key' => trim((string) ($data['variant_key'] ?? '')),
+            'model_number' => trim((string) ($data['model_number'] ?? '')),
+            'manufacturer' => trim((string) ($data['manufacturer'] ?? '')),
+        ]);
+        Response::success(['candidates' => $res['candidates'] ?? []], 'Sketchfab candidates loaded');
+    }
+
+    /**
+     * First-Class Flow: Sketchfab -> Import into New Draft Lesson
+     */
+    public static function createFromSketchfab(): void
+    {
+        $decoded = self::requireTeacherOrAdmin();
+        $data = json_decode(file_get_contents("php://input"), true) ?: [];
+        $uid = trim((string) ($data['uid'] ?? ''));
+        $objectName = trim((string) ($data['object_name'] ?? ''));
+        if ($uid === '') {
+            Response::validationError(['uid' => 'Sketchfab model UID is required.']);
+        }
+        if ($objectName === '' || strlen($objectName) < 2) {
+            Response::validationError(['object_name' => 'Please enter the object name for this imported Sketchfab asset.']);
+        }
+
+        $model = new Learning3d();
+        $sfTokenRow = $model->getSketchfabToken((int) $decoded['user_id']);
+        if (!$sfTokenRow || empty($sfTokenRow['access_token'])) {
+            Response::error('Sketchfab OAuth authorization is required before importing assets. Click "Connect Sketchfab" first.', 401);
+        }
+
+        $dl = Learning3dSketchfabService::downloadModelArchive($uid, $sfTokenRow['access_token']);
+        if (!$dl['ok']) {
+            Response::error($dl['error'] ?: 'Failed to download Sketchfab archive', 422);
+        }
+
+        $manufacturer = trim((string) ($data['manufacturer'] ?? ''));
+        $modelNumber = trim((string) ($data['model_number'] ?? ''));
+        $boardVersion = trim((string) ($data['board_version'] ?? $data['variant'] ?? ''));
+        $category = trim((string) ($data['object_category'] ?? ''));
+        $hint = trim((string) ($data['teacher_hint'] ?? ''));
+        $forwardAxis = trim((string) ($data['forward_axis'] ?? 'auto'));
+        $semester = isset($data['semester']) && $data['semester'] !== '' ? (int) $data['semester'] : 1;
+
+        $shellId = $model->createLesson([
+            'title' => $objectName,
+            'subject' => 'STEM',
+            'object_name' => $objectName,
+            'object_category' => $category ?: 'general',
+            'status' => 'draft',
+            'semester' => $semester,
+            'assignment_mode' => 'semester',
+            'created_by_teacher_id' => (int) $decoded['user_id'],
+            'recognition_confidence' => 1.0,
+            'recognition_provider' => 'sketchfab_confirmed_identity',
+            'recognition_status' => 'confirmed',
+            'reconstruction_mode' => 'sketchfab_imported_gltf',
+            'teacher_hint' => $hint,
+            'manufacturer' => $manufacturer,
+            'model_number' => $modelNumber,
+            'board_version' => $boardVersion,
+            'scene_spec' => [],
+            'generation_status' => 'processing',
+        ]);
+
+        try {
+            $generated = Learning3dGenerator::runForExistingModel($objectName, [
+                'manufacturer' => $manufacturer,
+                'model_number' => $modelNumber,
+                'board_version' => $boardVersion,
+                'confirmed_category' => $category,
+                'teacher_hint' => $hint,
+                'reconstruction_mode' => 'sketchfab_imported_gltf',
+                'forward_axis' => $forwardAxis,
+                'attribution' => $dl['attribution'],
+                'model_filename' => $dl['original_name'],
+            ]);
+
+            $model->updateLesson($shellId, array_merge($generated, [
+                'semester' => $semester,
+                'assignment_mode' => 'semester',
+                'teacher_hint' => $hint,
+            ]));
+
+            $model->attachVersionedModelAsset(
+                $shellId,
+                [
+                    'asset_kind' => $dl['asset_kind'],
+                    'view_label' => 'sketchfab_model',
+                    'original_name' => $dl['original_name'],
+                    'mime_type' => $dl['mime_type'],
+                    'file_size' => $dl['file_size'],
+                    'raw_bytes' => $dl['raw_bytes'],
+                    'width' => null,
+                    'height' => null,
+                    'source_provider' => 'sketchfab',
+                    'source_uid' => $uid,
+                ],
+                $generated['scene_spec'],
+                $dl['attribution'],
+                'sketchfab_imported_gltf',
+                "Created from official Sketchfab asset {$uid} ({$dl['attribution']['license_label']})"
+            );
+
+            $lesson = $model->findLessonById($shellId);
+            Response::success(self::formatLessonForResponse($model, $lesson, false, $sfTokenRow), 'Imported Sketchfab lesson draft created', 201);
+        } catch (\Throwable $e) {
+            $model->deleteLesson($shellId);
+            error_log('3D Learning Sketchfab create error: ' . $e->getMessage());
+            Response::error('Failed to build Sketchfab lesson: ' . $e->getMessage(), 500);
+        }
+    }
+
     // ---- Confirm / Resolve Conflict & Regenerate ----
 
     public static function confirmAndRegenerate($id): void
@@ -363,23 +625,43 @@ class Learning3dController
         }
 
         $sfTokenRow = $model->getSketchfabToken((int) $decoded['user_id']) ?: null;
-        $generated = Learning3dGenerator::runPipeline($photos, [
-            'object_name' => $objectName,
-            'confirmed_object_name' => $objectName,
-            'confirmed_category' => $category,
-            'manufacturer' => $manufacturer,
-            'model_number' => $modelNumber,
-            'board_version' => $boardVersion,
-            'teacher_hint' => $hint,
-            'override_conflict' => $overrideConflict,
-            'visual_analysis' => $visualAnalysis,
-            'sketchfab_token_row' => $sfTokenRow,
-        ]);
+        $hasUploadedModel = !empty($lesson['active_model_asset_id']) &&
+            ($lesson['reconstruction_mode'] === 'uploaded_existing_model' || !empty($data['keep_active_model']));
 
-        // Preserve active imported 3D model only if teacher explicitly kept it, otherwise use newly resolved geometry until teacher imports
-        if (!empty($lesson['active_model_asset_id']) && !empty($data['keep_active_model'])) {
+        if ($hasUploadedModel) {
+            $existingSpec = json_decode($lesson['scene_spec_json'] ?? '{}', true) ?: [];
+            $existingAttr = !empty($lesson['attribution_json']) ? json_decode($lesson['attribution_json'], true) : null;
+            $generated = Learning3dGenerator::runForExistingModel($objectName, [
+                'manufacturer' => $manufacturer,
+                'model_number' => $modelNumber,
+                'board_version' => $boardVersion,
+                'confirmed_category' => $category,
+                'teacher_hint' => $hint,
+                'reconstruction_mode' => $lesson['reconstruction_mode'],
+                'forward_axis' => $existingSpec['metadata']['forward_axis'] ?? 'auto',
+                'model_inspection' => $existingSpec['metadata']['model_inspection'] ?? [],
+                'attribution' => $existingAttr,
+                'photo_count' => count($photos),
+                'primary_photo_asset_id' => !empty($photos[0]['id']) ? (int) $photos[0]['id'] : null,
+            ]);
             $generated['scene_spec']['metadata']['custom_model_asset_id'] = (int) $lesson['active_model_asset_id'];
-            $generated['reconstruction_mode'] = $lesson['reconstruction_mode'];
+            $generated['scene_spec']['metadata']['active_asset_version'] = (int) ($lesson['active_asset_version'] ?? 1);
+            if ($existingAttr) {
+                $generated['scene_spec']['metadata']['attribution'] = $existingAttr;
+            }
+        } else {
+            $generated = Learning3dGenerator::runPipeline($photos, [
+                'object_name' => $objectName,
+                'confirmed_object_name' => $objectName,
+                'confirmed_category' => $category,
+                'manufacturer' => $manufacturer,
+                'model_number' => $modelNumber,
+                'board_version' => $boardVersion,
+                'teacher_hint' => $hint,
+                'override_conflict' => $overrideConflict,
+                'visual_analysis' => $visualAnalysis,
+                'sketchfab_token_row' => $sfTokenRow,
+            ]);
         }
 
         $model->updateLesson((int) $id, array_merge($generated, [
@@ -587,59 +869,58 @@ class Learning3dController
         $lesson = $model->findLessonById((int) $id);
         self::verifyTeacherCanManageLesson($decoded, $lesson);
 
-        if (!isset($_FILES['model']) || $_FILES['model']['error'] !== UPLOAD_ERR_OK) {
-            Response::validationError(['model' => 'Please upload a valid .glb or .gltf 3D model file.']);
-        }
-        $bytes = @file_get_contents($_FILES['model']['tmp_name']);
-        if ($bytes === false || strlen($bytes) < 16 || strlen($bytes) > 15 * 1024 * 1024) {
-            Response::validationError(['model' => 'Model file must be non-empty and under 15 MB.']);
+        $validated = Learning3dModelValidator::validateUpload($_FILES['model'] ?? []);
+        if (!$validated['ok']) {
+            Response::validationError(['model' => $validated['error']]);
         }
 
-        $orig = preg_replace('/[^a-zA-Z0-9._-]/', '_', basename((string) $_FILES['model']['name']));
-        $ext = strtolower(pathinfo($orig, PATHINFO_EXTENSION));
-        $isGlb = substr($bytes, 0, 4) === 'glTF';
-        if ($ext === 'glb' && !$isGlb) {
-            Response::validationError(['model' => 'Invalid binary .glb file signature.']);
-        }
-        if ($ext === 'gltf') {
-            $parsedGltf = json_decode($bytes, true);
-            if (!is_array($parsedGltf) || empty($parsedGltf['asset']['version'])) {
-                Response::validationError(['model' => 'Invalid .gltf JSON structure.']);
-            }
-        } elseif (!$isGlb) {
-            Response::validationError(['model' => 'Only .glb or .gltf files are supported.']);
-        }
-
-        $mime = $isGlb ? 'model/gltf-binary' : 'model/gltf+json';
         $sceneSpec = json_decode($lesson['scene_spec_json'] ?? '{}', true) ?: [];
+        if (isset($_POST['forward_axis'])) {
+            $axis = strtolower(trim((string) $_POST['forward_axis']));
+            if (in_array($axis, ['auto', '+x', '-x', '+z', '-z'], true)) {
+                $sceneSpec['metadata']['forward_axis'] = $axis;
+                if (!empty($sceneSpec['simulation'])) {
+                    $sceneSpec['simulation']['forward_axis'] = $axis;
+                }
+            }
+        }
+        if (!empty($_POST['model_inspection_json'])) {
+            $insp = json_decode((string) $_POST['model_inspection_json'], true);
+            if (is_array($insp)) {
+                $sceneSpec['metadata']['model_inspection'] = $insp;
+            }
+        }
+
+        $orig = $validated['original_name'];
         $attribution = [
-            'provider' => 'Teacher Custom Upload',
-            'model_title' => $orig,
+            'provider' => 'Teacher Uploaded 3D Model',
+            'model_title' => $lesson['object_name'] ?: $orig,
             'license_label' => 'Teacher Provided Educational Asset',
+            'license_requirements' => 'Private to teacher lesson & authorized students inside 3D Learning.',
         ];
 
         $model->attachVersionedModelAsset(
             (int) $id,
             [
-                'asset_kind' => 'custom_model_glb',
-                'view_label' => 'custom_3d',
+                'asset_kind' => $validated['asset_kind'],
+                'view_label' => 'uploaded_model',
                 'original_name' => $orig,
-                'mime_type' => $mime,
-                'file_size' => strlen($bytes),
-                'raw_bytes' => $bytes,
+                'mime_type' => $validated['mime_type'],
+                'file_size' => $validated['file_size'],
+                'raw_bytes' => $validated['raw_bytes'],
                 'width' => null,
                 'height' => null,
                 'source_provider' => 'custom_upload',
             ],
             $sceneSpec,
             $attribution,
-            'custom_glb_with_educational_simulation',
-            "Teacher uploaded verified 3D model {$orig}"
+            'uploaded_existing_model',
+            "Teacher uploaded validated 3D model {$orig} (geometry preserved)"
         );
 
         $sfTokenRow = $model->getSketchfabToken((int) $decoded['user_id']) ?: null;
         $updated = $model->findLessonById((int) $id);
-        Response::success(self::formatLessonForResponse($model, $updated, false, $sfTokenRow), 'Versioned custom 3D model attached to lesson');
+        Response::success(self::formatLessonForResponse($model, $updated, false, $sfTokenRow), 'Validated 3D model attached to lesson');
     }
 
     public static function rollbackAsset($id): void
@@ -711,6 +992,14 @@ class Learning3dController
 
         if (isset($data['hotspots']) && is_array($data['hotspots'])) {
             $sceneSpec['hotspots'] = $data['hotspots'];
+        }
+        if (isset($data['forward_axis'])) {
+            $axis = strtolower(trim((string) $data['forward_axis']));
+            if (in_array($axis, ['auto', '+x', '-x', '+z', '-z'], true)) {
+                $sceneSpec['metadata']['forward_axis'] = $axis;
+                if (!isset($sceneSpec['simulation'])) $sceneSpec['simulation'] = [];
+                $sceneSpec['simulation']['forward_axis'] = $axis;
+            }
         }
         if (isset($data['simulation_controls']) && is_array($data['simulation_controls'])) {
             if (!isset($sceneSpec['simulation'])) $sceneSpec['simulation'] = [];
